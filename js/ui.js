@@ -6,7 +6,9 @@
   const F = EE.format;
   const $ = (id) => document.getElementById(id);
   const S = () => EE.game.state;
-  const cur = { prod: null, now: 0 };  // computed once per refresh
+  const cur = { rates: null, prod: null, now: 0, plans: {} };  // computed once per refresh
+  const RES_NAME = {};
+  for (const r of EE.data.resources) RES_NAME[r.id] = r.name.toLowerCase();
 
   function h(tag, props) {
     const el = document.createElement(tag);
@@ -40,6 +42,27 @@
         });
         return el;
       },
+      cls(el, name, fn) {
+        fns.push(() => {
+          const v = !!fn();
+          if (el.classList.contains(name) !== v) el.classList.toggle(name, v);
+        });
+        return el;
+      },
+      prop(el, key, fn) {
+        fns.push(() => {
+          const v = fn();
+          if (el[key] !== v) el[key] = v;
+        });
+        return el;
+      },
+      attr(el, name, fn) {
+        fns.push(() => {
+          const v = String(fn());
+          if (el.getAttribute(name) !== v) el.setAttribute(name, v);
+        });
+        return el;
+      },
       run(fn) { fns.push(fn); },
     };
   }
@@ -50,7 +73,9 @@
   let resSig = null;
   let tabSig = null;
   let tabShown = null;
+  let viewSig = null;
   let logSeen = -1;
+  let doneOpen = false;
 
   // ----- header resources -----
   function renderResources() {
@@ -68,15 +93,22 @@
   }
 
   // ----- tabs -----
+  // sig(s): what the view shows; the view is rebuilt when it changes.
+  // alert(s): shows a dot on the tab (a technology is ready to research).
   const TABS = [
-    { id: 'earth', label: 'Earth', visible: () => true, build: buildEarth },
-    { id: 'stats', label: 'Stats', visible: () => true, build: buildStats },
+    { id: 'sol', label: 'Sol', visible: () => true, build: buildSol, sig: solSig },
+    { id: 'research', label: 'Research', visible: (s) => s.unlocks.research, build: buildResearch, sig: researchSig, alert: researchReady },
+    { id: 'stats', label: 'Stats', visible: () => true, build: buildStats, sig: statsSig },
     { id: 'options', label: 'Settings', visible: () => true, build: buildSettings },
   ];
 
   function visibleTabs() {
     const s = S();
     return TABS.filter((t) => t.visible(s));
+  }
+
+  function currentTab() {
+    return TABS.find((x) => x.id === S().ui.tab);
   }
 
   function renderTabs() {
@@ -89,11 +121,19 @@
       tabShown = null;
       $('tabs').replaceChildren(...vis.map((t, i) => h('button', {
         class: 'tab', type: 'button', role: 'tab', id: 'tab-' + t.id, 'aria-controls': 'view', onclick: () => show(t.id),
-      }, t.label, h('kbd', { 'aria-hidden': 'true', text: String(i + 1) }))));
+      }, t.label,
+      t.alert ? h('span', { class: 'dot', hidden: true }, h('span', { class: 'sr', text: ', a technology is ready' })) : null,
+      h('kbd', { 'aria-hidden': 'true', text: String(i + 1) }))));
     }
     if (tabShown !== s.ui.tab) {
       tabShown = s.ui.tab;
       for (const b of $('tabs').children) b.setAttribute('aria-selected', String(b.id === 'tab-' + s.ui.tab));
+    }
+    for (const t of vis) {
+      if (!t.alert) continue;
+      const dot = $('tab-' + t.id).querySelector('.dot');
+      const on = t.alert(s);
+      if (dot.hidden === on) dot.hidden = !on;
     }
   }
 
@@ -102,29 +142,196 @@
     buildView();
   }
 
-  function buildView() {
+  // Builds the current tab's view. Keyboard focus stays on the same control when it still exists.
+  function buildViewOnly() {
     renderTabs();
-    const t = TABS.find((x) => x.id === S().ui.tab);
-    view = binder();
+    const t = currentTab();
     const el = $('view');
+    const active = document.activeElement;
+    const keep = active && active.id && el.contains(active) ? active.id : null;
+    view = binder();
+    cur.plans = {};
     el.replaceChildren();
     el.setAttribute('aria-labelledby', 'tab-' + t.id);
+    viewSig = t.sig ? t.sig(S()) : null;
     t.build(el, view);
+    if (keep) {
+      const again = $(keep);
+      if (again) again.focus({ preventScroll: true });
+    }
+  }
+
+  function buildView() {
+    buildViewOnly();
     refresh();
   }
 
-  // ----- Earth -----
-  function buildEarth(el, b) {
+  // ----- shared pieces -----
+  function pct(frac) {
+    return F.percent(frac).replace(/\.0+%$/, '%');
+  }
+
+  // "50 materials/s and 10 research/s", in header order.
+  function outText(makes, times) {
+    const k = times || 1;
+    return EE.data.resourceIds.filter((r) => r in makes).map((r) => F.num(makes[r] * k) + ' ' + RES_NAME[r] + '/s').join(' and ');
+  }
+
+  function effectText(e) {
+    const B = EE.engine.building;
+    if (e.type === 'unlock') return 'Unlocks ' + B(e.building).plural;
+    if (e.type === 'mult' && e.building) return B(e.building).plural + ' output ×' + e.x;
+    if (e.type === 'mult') return 'All ' + RES_NAME[e.resource] + ' output ×' + e.x;
+    if (e.type === 'mine') return 'Mine yields ×' + e.x;
+    if (e.type === 'minePct') return 'Each press of Mine adds ' + pct(e.pct) + ' of your materials per second';
+    if (e.type === 'autoMine') return 'Mine presses itself ' + e.perSecond + ' times a second';
+    if (e.type === 'flag') return e.text || '';
+    return '';
+  }
+
+  function effectsText(t) {
+    const parts = t.effects.map(effectText).filter(Boolean);
+    if (parts.length) return parts.join('. ');
+    const next = EE.data.research.filter((x) => (x.needs || []).includes(t.id)).map((x) => x.name);
+    return next.length ? 'Leads to ' + next.join(' and ') : '';
+  }
+
+  // What one press of Buy gets in the current buy mode, worked out once per refresh.
+  function planOf(id) {
+    if (!cur.plans[id]) cur.plans[id] = EE.engine.plan(S(), id, S().settings.buy);
+    return cur.plans[id];
+  }
+
+  // "1,520 materials · 76 energy", with each amount the player is short of marked.
+  function costView(b, keys, getCost) {
+    const parts = [];
+    keys.forEach((r, i) => {
+      if (i) parts.push(' · ');
+      const span = h('span');
+      b.text(span, () => F.num(getCost()[r]) + ' ' + RES_NAME[r]);
+      b.cls(span, 'short', () => !(S().resources[r] >= getCost()[r] * (1 - 1e-9)));
+      parts.push(span);
+    });
+    return h('span', { class: 'cost' }, parts);
+  }
+
+  function etaText(cost) {
+    const s = S();
+    const t = EE.engine.eta(s.resources, cost, cur.prod);
+    if (!(t > 0)) return '';
+    if (!Number.isFinite(t)) {
+      const r = Object.keys(cost).find((k) => s.resources[k] < cost[k] && !(cur.prod[k] > 0));
+      return 'needs ' + RES_NAME[r] + ' income';
+    }
+    return 'ready in ' + F.time(Math.ceil(t));
+  }
+
+  // The cost line, then when it will be affordable (empty once it is).
+  function priceView(b, keys, getCost) {
+    return [
+      h('p', { class: 'price' }, costView(b, keys, getCost)),
+      b.text(h('p', { class: 'eta' }), () => etaText(getCost())),
+    ];
+  }
+
+  function ftlPanel() {
+    return h('section', { class: 'goal', id: 'ftl-done' },
+      h('h2', { text: 'FTL I complete' }),
+      h('p', { text: 'The Alcubierre prototype holds its bubble, and the nearest stars are in reach. Colony ships come in the next build.' }),
+      h('p', { class: 'dim', text: 'Reached after ' + F.time(S().stats.ftl1At) + ' of play. Sol keeps producing in the meantime.' }));
+  }
+
+  // ----- Sol -----
+  const MODE_LABEL = { 1: '×1', 10: '×10', max: 'Max' };
+
+  function solSig(s) {
+    const E = EE.engine;
+    return EE.data.sol.buildings.map((d) => (E.isVisible(s, d) ? 1 : 0)).join('') + (s.flags.ftl1 ? 'F' : '') + (s.unlocks.research ? 'R' : '');
+  }
+
+  function pressText() {
+    const r = cur.rates;
+    let t = '+' + F.num(r.press) + ' per press';
+    if (r.mods.autoMine) t += ', pressed ' + r.mods.autoMine + ' times a second by Autonomous Mining';
+    return t;
+  }
+
+  function anyAffordable() {
+    const s = S();
+    const E = EE.engine;
+    return EE.data.sol.buildings.some((d) => E.isVisible(s, d) && E.canPay(s.resources, E.costOf(d, s.buildings[d.id] || 0, 1)));
+  }
+
+  function buildSol(el, b) {
+    const s = S();
+    const E = EE.engine;
+    if (s.flags.ftl1) el.append(ftlPanel());
+
     const mineBtn = h('button', { class: 'btn', type: 'button', id: 'mine' }, 'Mine', h('kbd', { 'aria-hidden': 'true', text: 'M' }));
     mineBtn.addEventListener('click', () => mine(mineBtn));
     el.append(
       h('h2', { class: 'label', text: 'Materials' }),
       b.text(h('p', { class: 'big', id: 'materials-big' }), () => F.num(S().resources.materials)),
-      h('p', { class: 'sub' }, b.text(h('span'), () => F.rate(cur.prod.materials)), ' from Earth’s industry'),
-      h('div', { class: 'actions' }, mineBtn, h('span', { class: 'dim', text: '+' + F.num(EE.data.sol.mine.materials) + ' per press' })),
-      b.text(h('p', { class: 'dim' }), () => 'Mined by hand: ' + F.int(S().stats.mined)),
-      h('p', { class: 'note', text: 'Metals and minerals from Earth’s crust. Every later structure, from lunar mines to colony ships, is built from them.' }),
+      h('p', { class: 'sub' }, b.text(h('span'), () => F.rate(cur.prod.materials)), ' from industry'),
+      h('div', { class: 'actions' }, mineBtn, b.text(h('span', { class: 'dim', id: 'press' }), pressText)),
     );
+
+    const vis = EE.data.sol.buildings.filter((d) => E.isVisible(s, d));
+    if (!vis.length) {
+      el.append(h('p', { class: 'note', text: 'Metals and minerals from Earth’s crust. Mine enough to afford the first structure.' }));
+      return;
+    }
+
+    const seg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Amount to buy' }, EE.state.BUY_MODES.map((m) => {
+      const btn = h('button', { type: 'button', id: 'mode-' + m, text: MODE_LABEL[m] });
+      b.attr(btn, 'aria-pressed', () => S().settings.buy === m);
+      btn.addEventListener('click', () => {
+        S().settings.buy = m;
+        refresh();
+      });
+      return btn;
+    }));
+    const all = h('button', { class: 'btn ghost', type: 'button', id: 'buy-all' }, 'Max all', h('kbd', { 'aria-hidden': 'true', text: 'B' }));
+    all.addEventListener('click', buyAll);
+    b.prop(all, 'disabled', () => !anyAffordable());
+
+    el.append(
+      h('div', { class: 'section-head' }, h('h2', { class: 'label', text: 'Structures' }), h('div', { class: 'row' }, seg, all)),
+      h('div', { class: 'ledger' }, vis.map((d) => buildingRow(d, b))),
+    );
+    if (s.unlocks.research && EE.data.sol.buildings.some((d) => !E.isAvailable(s, d))) {
+      el.append(h('p', { class: 'dim', text: 'More structures unlock through research.' }));
+    }
+  }
+
+  function buildingRow(def, b) {
+    const id = def.id;
+    const E = EE.engine;
+    const owned = () => S().buildings[id] || 0;
+    const each = () => E.unitOutput(def, cur.rates.mods);
+    const btn = h('button', { class: 'btn', type: 'button', id: 'buy-' + id, 'aria-describedby': 'name-' + id });
+    b.text(btn, () => (planOf(id).count > 1 ? 'Buy ' + F.int(planOf(id).count) : 'Buy'));
+    b.prop(btn, 'disabled', () => !planOf(id).ok);
+    btn.addEventListener('click', () => {
+      const s = S();
+      if (E.buy(s, id, s.settings.buy, Date.now())) refresh();
+    });
+    return h('div', { class: 'item', id: 'b-' + id },
+      b.text(h('span', { class: 'n' }), () => F.int(owned())),
+      h('div', { class: 'what' },
+        h('h3', { id: 'name-' + id }, def.name, h('span', { class: 'where', text: ' · ' + def.where })),
+        h('p', { class: 'about', text: def.about })),
+      h('div', { class: 'nums' },
+        b.text(h('p', { class: 'out' }), () => outText(each()) + ' each'),
+        b.text(h('p', { class: 'total' }), () => (owned() ? outText(each(), owned()) + ' in total' : '')),
+        priceView(b, Object.keys(def.cost), () => planOf(id).cost)),
+      btn);
+  }
+
+  function buyAll() {
+    const n = EE.engine.buyAll(S(), Date.now());
+    toast(n ? 'Built ' + F.int(n) + (n === 1 ? ' structure.' : ' structures.') : 'Nothing is affordable yet.');
+    refresh();
   }
 
   const reduceMotion = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null;
@@ -142,16 +349,88 @@
     anchor.append(p);
   }
 
+  // ----- Research -----
+  function researchSig(s) {
+    const E = EE.engine;
+    return EE.data.research.map((t) => (s.techs[t.id] ? 2 : E.techAvailable(s, t) ? 1 : 0)).join('');
+  }
+
+  function researchReady(s) {
+    return EE.data.research.some((t) => EE.engine.canResearch(s, t.id));
+  }
+
+  function buildResearch(el, b) {
+    const s = S();
+    const E = EE.engine;
+    if (s.flags.ftl1) el.append(ftlPanel());
+    el.append(
+      h('h2', { class: 'label', text: 'Research' }),
+      b.text(h('p', { class: 'big', id: 'research-big' }), () => F.num(S().resources.research)),
+      h('p', { class: 'sub' }, b.text(h('span'), () => F.rate(cur.prod.research)), ' from institutes and laboratories'),
+    );
+
+    const open = EE.data.research.filter((t) => E.techAvailable(s, t))
+      .sort((x, y) => (x.cost.research || 0) - (y.cost.research || 0));
+    const done = EE.data.research.filter((t) => s.techs[t.id]);
+    const locked = EE.data.research.length - open.length - done.length;
+
+    if (open.length) {
+      el.append(h('h2', { class: 'label section-head', text: 'Available' }), h('div', { class: 'ledger' }, open.map((t) => techRow(t, b))));
+    } else if (!locked) {
+      el.append(h('p', { class: 'note', text: 'Everything known has been researched.' }));
+    }
+    if (locked) {
+      el.append(h('p', { class: 'dim', text: locked + (locked === 1 ? ' more technology needs' : ' more technologies need') + ' earlier research first.' }));
+    }
+    if (done.length) {
+      const det = h('details', { class: 'done', id: 'done', open: doneOpen },
+        h('summary', { text: 'Researched (' + done.length + ')' }),
+        h('ul', null, done.map((t) => h('li', null, h('span', { text: t.name }), h('span', { class: 'dim', text: effectsText(t) })))));
+      det.addEventListener('toggle', () => { doneOpen = det.open; });
+      el.append(det);
+    }
+  }
+
+  function techRow(t, b) {
+    const E = EE.engine;
+    const btn = h('button', { class: 'btn', type: 'button', id: 'research-' + t.id, 'aria-describedby': 'tname-' + t.id, text: 'Research' });
+    b.prop(btn, 'disabled', () => !E.canResearch(S(), t.id));
+    btn.addEventListener('click', () => {
+      if (!E.research(S(), t.id, Date.now())) return;
+      if (S().flags.ftl1 && t.effects.some((e) => e.type === 'flag')) toast('FTL I is complete.');
+      refresh();
+    });
+    return h('div', { class: 'item tech', id: 't-' + t.id },
+      h('div', { class: 'what' },
+        h('h3', { id: 'tname-' + t.id, text: t.name }),
+        h('p', { class: 'about', text: t.about })),
+      h('div', { class: 'nums' },
+        h('p', { class: 'out', text: effectsText(t) }),
+        priceView(b, Object.keys(t.cost), () => t.cost)),
+      btn);
+  }
+
   // ----- Stats -----
+  function statsSig(s) {
+    return String(!!s.unlocks.energy) + !!s.unlocks.research;
+  }
+
   function buildStats(el, b) {
+    const s = S();
+    const techs = () => EE.data.research.filter((t) => S().techs[t.id]).length;
     const rows = [
       ['Time played', () => F.time(S().time.cycle)],
       ['Time simulated while away', () => F.time(S().stats.offlineSeconds)],
+      ['Time to FTL I', () => (S().stats.ftl1At ? F.time(S().stats.ftl1At) : 'Not yet')],
       ['Materials produced', () => F.int(S().lifetime.materials)],
+      s.unlocks.energy && ['Energy produced', () => F.int(S().lifetime.energy)],
+      s.unlocks.research && ['Research produced', () => F.int(S().lifetime.research)],
       ['Materials mined by hand', () => F.int(S().stats.mined)],
       ['Mine presses', () => F.int(S().stats.minePresses)],
+      ['Structures built', () => F.int(S().stats.built)],
+      s.unlocks.research && ['Technologies researched', () => techs() + ' of ' + EE.data.research.length],
       ['Game started', () => new Date(S().created).toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' })],
-    ];
+    ].filter(Boolean);
     el.append(
       h('h2', { class: 'label', text: 'Statistics' }),
       h('div', { class: 'scroll' }, h('table', { class: 'stats' }, h('tbody', null, rows.map(([label, fn]) =>
@@ -271,7 +550,7 @@
         h('p', { class: 'dim', id: 'reset-help', text: 'Starts a new game. Type RESET to confirm. The current game is kept as a backup you can restore above.' }),
         field('reset-confirm', 'Confirmation', confirmIn),
         h('div', { class: 'row' }, resetBtn)),
-      h('p', { class: 'dim keys', text: 'Keys: M mine · 1 to ' + visibleTabs().length + ' switch tabs · S save' }),
+      h('p', { class: 'dim keys', text: 'Keys: M mine · B buy the most of every structure · 1 to ' + visibleTabs().length + ' switch tabs · S save' }),
     );
   }
 
@@ -327,10 +606,15 @@
   // ----- lifecycle -----
   function refresh() {
     const s = S();
-    cur.prod = EE.engine.production(s);
+    EE.engine.updateSeen(s);
+    cur.rates = EE.engine.rates(s);
+    cur.prod = cur.rates.prod;
     cur.now = Date.now();
+    cur.plans = {};
     renderResources();
     renderTabs();
+    const t = currentTab();
+    if (t.sig && t.sig(s) !== viewSig) buildViewOnly();
     for (const f of res.fns) f();
     for (const f of shell.fns) f();
     for (const f of view.fns) f();
@@ -355,5 +639,5 @@
     rebuild();
   }
 
-  EE.ui = { init, refresh, rebuild, toast, show, visibleTabs, mine: () => mine($('mine')) };
+  EE.ui = { init, refresh, rebuild, toast, show, visibleTabs, buyAll, mine: () => mine($('mine')) };
 })(globalThis.EE);

@@ -1,11 +1,11 @@
 /* VOICE everyday play: a calm idle game that stays open in a tab for days
    IDEA a survey ledger kept at mission control: starlight figures in tidy columns on the night sky
    PICTURE the open tab's headline figure set large, under a static band of stars in their real spectral colours
-   COLOUR violet-black night ground, starlight ink, O-star blue for actions, M-dwarf red for danger
+   COLOUR violet-black night ground, starlight ink, O-star blue for actions, K-star amber for what is still short, M-dwarf red for danger
    TYPE Jost (a Futura descendant, the face of the Apollo 11 plaque) throughout, tabular figures for numbers
    LAYOUT laptop: header band, tab row, view left and log right; phone: header, tabs, view, then log */
 
-:root{color-scheme:dark;--bg:#0e0c18;--band:#14111f;--panel:#1a1729;--line:#2f2a45;--ink:#eeedf5;--dim:#a8a4bf;--blue:#9bb0ff;--blue-hi:#bccaff;--red:#ff9182;--font:Jost,"Futura","Century Gothic","Avenir Next",system-ui,sans-serif;--gut:max(4vw,16px);--edge:max(var(--gut),calc((100% - 1240px) / 2 + var(--gut)))}
+:root{color-scheme:dark;--bg:#0e0c18;--band:#14111f;--panel:#1a1729;--line:#2f2a45;--ink:#eeedf5;--dim:#a8a4bf;--blue:#9bb0ff;--blue-hi:#bccaff;--amber:#ffcc6f;--red:#ff9182;--font:Jost,"Futura","Century Gothic","Avenir Next",system-ui,sans-serif;--gut:max(4vw,16px);--edge:max(var(--gut),calc((100% - 1240px) / 2 + var(--gut)))}
 *{box-sizing:border-box;min-width:0}
 html,body{margin:0;min-height:100%}
 body{background:var(--bg);color:var(--ink);font:16px/1.55 var(--font);overflow-x:clip;display:flex;flex-direction:column;min-height:100vh}
@@ -13,6 +13,8 @@ h1,h2,p{margin:0}
 kbd{font:500 13px/1 var(--font);color:var(--dim);border:1px solid var(--line);border-radius:4px;padding:2px 5px}
 :focus-visible{outline:2px solid var(--blue-hi);outline-offset:2px}
 .dim{color:var(--dim)}
+[hidden]{display:none!important}
+.sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 
 .top{position:relative;background:var(--band);border-bottom:1px solid var(--line);overflow:hidden}
 .sky{position:absolute;inset:0;width:100%;height:100%}
@@ -30,10 +32,11 @@ h1{font-size:32px;line-height:1.05;letter-spacing:-.02em;font-weight:500}
 .tab:first-child{margin-left:-14px}
 .tab:hover{color:var(--ink)}
 .tab[aria-selected=true]{color:var(--ink);border-bottom-color:var(--blue)}
+.dot{width:7px;height:7px;margin-left:-4px;border-radius:50%;background:var(--blue)}
 
 .main{flex:1;display:grid;grid-template-columns:minmax(0,1fr);gap:28px;width:100%;max-width:1240px;margin:0 auto;padding:32px var(--gut)}
 @media(min-width:900px){.main{grid-template-columns:minmax(0,1fr) minmax(260px,340px);gap:48px}}
-.view{display:grid;gap:14px;align-content:start}
+.view{display:grid;gap:14px;align-content:start;container-type:inline-size}
 .label{font-size:16px;font-weight:500;color:var(--dim)}
 .big{font-size:clamp(48px,9vw,72px);line-height:1;letter-spacing:-.02em;font-weight:500;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .sub{color:var(--dim)}
@@ -72,6 +75,41 @@ textarea{resize:vertical;font:13px/1.5 ui-monospace,"SF Mono",Menlo,Consolas,mon
 .msg{font-size:13px;min-height:1.5em}
 .msg.err{color:var(--red)}
 .keys{font-size:13px}
+
+/* structure and technology ledger: one ruled row per entry, figures right-aligned */
+.section-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px 20px;margin-top:22px}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.seg button{appearance:none;min-height:46px;min-width:58px;padding:0 14px;background:none;border:0;border-left:1px solid var(--line);color:var(--dim);font:500 15px/1 var(--font);font-variant-numeric:tabular-nums;cursor:pointer}
+.seg button:first-child{border-left:0}
+.seg button:hover{color:var(--ink)}
+.seg button[aria-pressed=true]{background:var(--panel);color:var(--ink);box-shadow:inset 0 -2px 0 var(--blue)}
+.ledger{display:grid;border-bottom:1px solid var(--line)}
+.item{display:grid;grid-template-columns:56px minmax(0,1.1fr) minmax(0,1fr) 124px;gap:8px 22px;align-items:center;padding:16px 0;border-top:1px solid var(--line)}
+.item.tech{grid-template-columns:minmax(0,1.1fr) minmax(0,1fr) 124px}
+.item .n{text-align:right;font-size:28px;line-height:1;font-weight:500;font-variant-numeric:tabular-nums}
+.what,.nums{display:grid;gap:2px;align-content:center}
+.item h3{margin:0;font-size:17px;font-weight:600}
+.item .where{font-weight:400;color:var(--dim);white-space:nowrap}
+.item .about{color:var(--dim);font-size:14px;max-width:52ch}
+.nums{text-align:right;font-variant-numeric:tabular-nums}
+.nums .total,.nums .price,.nums .eta{font-size:14px}
+.nums .total,.nums .eta{color:var(--dim)}
+.item .btn{padding:0 14px}
+.short{color:var(--amber)}
+@container (max-width:620px){
+  .item{grid-template-columns:44px minmax(0,1fr);align-items:start}
+  .item.tech{grid-template-columns:minmax(0,1fr)}
+  .item .n{font-size:24px;grid-row:span 3}
+  .nums{text-align:left}
+  .item .btn{justify-self:start;min-width:124px;margin-top:4px}
+}
+.goal{display:grid;gap:8px;padding:20px 22px;border:1px solid var(--blue);border-radius:12px;background:var(--panel)}
+.goal h2{font-size:20px;font-weight:600;color:var(--blue-hi)}
+.done summary{display:flex;align-items:center;min-height:46px;color:var(--dim);cursor:pointer}
+.done summary:hover{color:var(--ink)}
+.done ul{list-style:none;margin:4px 0 0;padding:0;display:grid;gap:10px}
+.done li{display:grid;gap:2px}
+.done li .dim{font-size:14px}
 
 .scroll{overflow-x:auto}
 .stats{border-collapse:collapse;width:100%;max-width:640px}

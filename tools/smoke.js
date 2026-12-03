@@ -1,12 +1,12 @@
 // Browser smoke test: loads index.html in headless Chromium and plays through the
-// milestone features. Run: node tools/smoke.js [--shots <dir>]
+// milestone features (saving, offline time, cloud and hot reload, the Sol phase). Run: node tools/smoke.js [--shots <dir>]
 'use strict';
 const path = require('node:path');
 const { chromium } = require('playwright');
 
 const ROOT = path.join(__dirname, '..');
 const URL = 'file://' + path.join(ROOT, 'index.html');
-for (const f of ['namespace', 'config', 'data/resources', 'data/sol', 'format', 'state', 'engine', 'save']) {
+for (const f of ['namespace', 'config', 'data/resources', 'data/sol', 'data/research', 'format', 'state', 'engine', 'save']) {
   require(path.join(ROOT, 'js', f + '.js'));
 }
 const EE = globalThis.EE;
@@ -29,12 +29,18 @@ async function open(browser, opts) {
   page.on('pageerror', (e) => errors.push(e.message));
   page.on('console', (m) => { if (m.type() === 'error' && !/fonts\.g|ERR_|net::/.test(m.text())) errors.push(m.text()); });
   await page.goto(URL);
-  await page.waitForFunction(() => window.EE && EE.game && EE.game.state && document.querySelector('#materials-big'));
+  await page.waitForFunction(() => window.EE && EE.game && EE.game.state && document.querySelector('#view').childElementCount > 0);
   return { ctx, page, errors };
 }
 
 const materials = (page) => page.evaluate(() => EE.game.state.resources.materials);
 const seedLocal = (json) => { localStorage.setItem('exodus-engine.save', json); };
+// Seeds only the first page load, so a reload reads what the game saved.
+const seedOnce = (json) => {
+  if (sessionStorage.getItem('seeded')) return;
+  sessionStorage.setItem('seeded', '1');
+  localStorage.setItem('exodus-engine.save', json);
+};
 
 (async () => {
   const browser = await chromium.launch();
@@ -79,7 +85,7 @@ const seedLocal = (json) => { localStorage.setItem('exodus-engine.save', json); 
     await page.fill('#reset-confirm', 'RESET');
     await page.click('#reset-go');
     check((await materials(page)) < 2, 'Erase progress starts a new game');
-    check(await page.isVisible('#mine'), 'a new game opens on the Earth tab');
+    check(await page.isVisible('#mine'), 'a new game opens on the Sol tab');
 
     await page.keyboard.press('3');
     await page.fill('#import-text', exported);
@@ -102,6 +108,85 @@ const seedLocal = (json) => { localStorage.setItem('exodus-engine.save', json); 
     check((await page.evaluate(() => EE.game.state.settings.autosave)) === 30, 'the autosave setting is stored');
     check(/Saved/.test(await page.textContent('#save-status')), 'the footer reports the last save');
     check(errors.length === 0, 'no page errors' + (errors.length ? ': ' + errors.join(' | ') : ''));
+    await ctx.close();
+  }
+
+  // 1b. Sol phase: structures, buy modes, Max all, research.
+  {
+    const s = EE.state.create(Date.now());
+    s.resources.materials = 40;
+    const { ctx, page, errors } = await open(browser, { init: seedOnce, arg: JSON.stringify(s) });
+    const st = (fn) => page.evaluate(fn);
+    check(await page.isVisible('#buy-drones'), 'Mining Drones are listed once nearly affordable');
+    check(!(await page.isVisible('#tab-research')), 'the Research tab stays hidden before the first institute');
+    await page.click('#buy-drones');
+    check((await st(() => EE.game.state.buildings.drones)) === 1, 'Buy builds one drone');
+    check(/first drone swarm/.test(await page.textContent('#log')), 'the first drone writes a log entry');
+
+    await page.focus('#buy-drones');
+    await st(() => { EE.game.state.resources.materials = 20; });  // the institute shows from 15
+    await page.waitForSelector('#buy-institute');
+    check((await st(() => document.activeElement && document.activeElement.id)) === 'buy-drones', 'keyboard focus stays on Buy when the list grows');
+
+    await page.click('#mode-10');
+    check((await st(() => EE.game.state.settings.buy)) === '10', 'the ×10 mode is stored');
+    check((await page.textContent('#buy-drones')).trim() === 'Buy 10' && await page.isDisabled('#buy-drones'), 'Buy 10 waits until ten are affordable');
+    await page.click('#mode-max');
+    await st(() => { EE.game.state.resources.materials = 100; });
+    await page.waitForFunction(() => /^Buy \d+$/.test(document.querySelector('#buy-drones').textContent.trim()));
+    const label = (await page.textContent('#buy-drones')).trim();
+    const n = Number(label.replace(/\D/g, ''));
+    await page.click('#buy-drones');
+    check(n >= 5 && (await st(() => EE.game.state.buildings.drones)) === 1 + n, 'Max buys as many as are affordable (' + label + ')');
+
+    await st(() => { EE.game.state.resources.materials = 1000; });
+    const built = await st(() => EE.game.state.stats.built);
+    await page.keyboard.press('b');
+    check((await st(() => EE.game.state.stats.built)) > built + 5, 'the B key buys the most of every structure');
+    check(/Built \d+ structures/.test(await page.textContent('#toast')), 'Max all reports what it built');
+    check((await st(() => EE.game.state.resources.materials)) >= 0, 'Max all never overspends');
+    await page.waitForSelector('#tab-research');
+    check(await page.isVisible('#tab-research'), 'the first institute opens the Research tab');
+
+    await st(() => { EE.game.state.resources.research = 10; });
+    await page.waitForSelector('#tab-research .dot', { state: 'visible' });
+    check(true, 'the Research tab shows a dot when a technology is affordable');
+    await page.keyboard.press('2');
+    await page.click('#research-drill_heads');
+    check((await st(() => EE.game.state.techs.drill_heads)) === true, 'Research completes a technology');
+    check(/Composite Drill Heads/.test(await page.textContent('#done')), 'it moves to the researched list');
+    check(await page.isHidden('#tab-research .dot'), 'the dot goes once nothing is affordable');
+    await st(() => { EE.game.state.resources.research = 30; });
+    await page.click('#research-orbital_solar');
+    await page.keyboard.press('1');
+    check(/\+3 per press/.test(await page.textContent('#press')), 'Composite Drill Heads triple each press');
+    check(await page.isVisible('#buy-solar'), 'Orbital Solar Power adds Solar Collectors to the list');
+
+    await page.keyboard.press('s');
+    await page.reload();
+    await page.waitForFunction(() => window.EE && EE.game && document.querySelector('#mode-max'));
+    check((await page.getAttribute('#mode-max', 'aria-pressed')) === 'true', 'the buy mode survives a reload');
+    check(errors.length === 0, 'no page errors in the Sol phase' + (errors.length ? ': ' + errors.join(' | ') : ''));
+    await ctx.close();
+  }
+
+  // 1c. FTL I: the last technology ends the Sol phase.
+  {
+    const s = EE.state.create(Date.now());
+    for (const t of EE.data.research) if (t.id !== 'ftl1') s.techs[t.id] = true;
+    Object.assign(s.unlocks, { energy: true, research: true });
+    Object.assign(s.resources, { materials: 1e7, energy: 2e6, research: 5e5 });
+    s.buildings.institute = 3;
+    s.time.cycle = 1300;
+    s.ui.tab = 'research';
+    const { ctx, page, errors } = await open(browser, { init: seedLocal, arg: JSON.stringify(s) });
+    await page.click('#research-ftl1');
+    check(await page.isVisible('#ftl-done'), 'researching FTL I shows the completion panel');
+    check((await page.evaluate(() => EE.game.state.flags.ftl1)) === true, 'FTL I sets its flag');
+    check(/FTL I is complete/.test(await page.textContent('#log')), 'FTL I writes its log entry');
+    await page.keyboard.press('3');
+    check(/Time to FTL I\s*21m/.test(await page.textContent('#view')), 'Stats shows the time to FTL I');
+    check(errors.length === 0, 'no page errors at FTL I' + (errors.length ? ': ' + errors.join(' | ') : ''));
     await ctx.close();
   }
 
@@ -183,16 +268,22 @@ const seedLocal = (json) => { localStorage.setItem('exodus-engine.save', json); 
     await ctx.close();
   }
 
-  // 7. Layout: no sideways scrolling on a phone or beside a chat; optional screenshots.
+  // 7. Layout: no sideways scrolling on a phone or beside a chat, with a mid-game save from
+  // the pacing bot so every row is filled; optional screenshots.
+  const mid = require('./sim.js').run({ cps: 4, every: 1, hours: 12 / 60 }).state;
+  mid.lastTick = Date.now();
   for (const [w, h, name] of [[1280, 800, 'laptop'], [720, 900, 'pane'], [390, 844, 'phone']]) {
-    const { ctx, page } = await open(browser, { viewport: { width: w, height: h } });
-    await page.click('#mine');
-    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-    check(overflow <= 0, name + ' (' + w + ' px): no sideways scrolling');
+    const { ctx, page } = await open(browser, { viewport: { width: w, height: h }, init: seedLocal, arg: JSON.stringify(mid) });
+    const wide = () => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    const sol = await wide();
+    await page.keyboard.press('2');
+    const research = await wide();
+    check(sol <= 0 && research <= 0, name + ' (' + w + ' px): no sideways scrolling');
     if (SHOTS) {
-      await page.waitForTimeout(1000);
-      await page.screenshot({ path: path.join(SHOTS, name + '-earth.png') });
-      await page.keyboard.press('3');
+      await page.screenshot({ path: path.join(SHOTS, name + '-research.png'), fullPage: true });
+      await page.keyboard.press('1');
+      await page.screenshot({ path: path.join(SHOTS, name + '-sol.png'), fullPage: true });
+      await page.keyboard.press('4');
       await page.screenshot({ path: path.join(SHOTS, name + '-settings.png'), fullPage: true });
     }
     await ctx.close();

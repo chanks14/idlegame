@@ -3,7 +3,7 @@
 (function (EE) {
   'use strict';
   EE.config = Object.freeze({
-    BUILD: '0.1.0',                  // milestone 1: skeleton
+    BUILD: '0.2.0',                  // milestone 2: Sol phase up to FTL I
     TICK_SECONDS: 0.05,              // fixed simulation step (20 Hz)
     RENDER_MS: 100,                  // UI refresh (10 Hz)
     MAX_FRAME_STEPS: 200,            // a gap longer than this many steps (10 s) is simulated in bulk

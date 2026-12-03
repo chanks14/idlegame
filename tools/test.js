@@ -1,4 +1,4 @@
-// Unit tests for the DOM-free modules (format, state, engine, save).
+// Unit tests for the DOM-free modules (data, format, state, engine, save) and the pacing bot.
 // Run: node tools/test.js
 'use strict';
 const test = require('node:test');
@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 
 const JS = path.join(__dirname, '..', 'js');
-for (const f of ['namespace', 'config', 'data/resources', 'data/sol', 'format', 'state', 'engine', 'save']) {
+for (const f of ['namespace', 'config', 'data/resources', 'data/sol', 'data/research', 'format', 'state', 'engine', 'save']) {
   require(path.join(JS, f + '.js'));
 }
 const EE = globalThis.EE;
@@ -156,6 +156,197 @@ test('engine: ticks, bulk simulation, offline cap, mining', () => {
   assert.equal(EE.engine.mine(d), 1);
   assert.equal(d.stats.minePresses, 1);
   assert.equal(d.lifetime.materials, 1);
+});
+
+test('data: every reference points at something that exists', () => {
+  const buildings = new Map(EE.data.sol.buildings.map((b) => [b.id, b]));
+  const techs = new Map(EE.data.research.map((t) => [t.id, t]));
+  assert.equal(buildings.size, EE.data.sol.buildings.length, 'building ids are unique');
+  assert.equal(techs.size, EE.data.research.length, 'technology ids are unique');
+  const resources = new Set(EE.data.resourceIds);
+  for (const b of buildings.values()) {
+    assert.ok(!b.requires || techs.has(b.requires), b.id + ' requires a real technology');
+    assert.ok(!b.reveals || resources.has(b.reveals), b.id + ' reveals a real resource');
+    for (const r of Object.keys(b.cost).concat(Object.keys(b.makes))) assert.ok(resources.has(r), b.id + ': ' + r);
+    assert.ok(b.name && b.plural && b.where && b.about, b.id + ' has its texts');
+  }
+  for (const t of techs.values()) {
+    for (const n of t.needs || []) assert.ok(techs.has(n), t.id + ' needs ' + n);
+    for (const r of Object.keys(t.cost)) assert.ok(resources.has(r), t.id + ': ' + r);
+    for (const e of t.effects) {
+      assert.ok(['unlock', 'mult', 'mine', 'minePct', 'autoMine', 'flag'].includes(e.type), t.id + ': ' + e.type);
+      if (e.building) assert.ok(buildings.has(e.building), t.id + ' names ' + e.building);
+      if (e.resource) assert.ok(resources.has(e.resource), t.id + ' names ' + e.resource);
+    }
+  }
+  // Every technology can be reached, and anything that costs energy comes after Orbital Solar Power.
+  const before = (id, path = []) => {
+    const all = new Set();
+    for (const n of techs.get(id).needs || []) {
+      assert.ok(n !== id && !path.includes(n), 'no loop through ' + n);
+      all.add(n);
+      for (const m of before(n, path.concat(id))) all.add(m);
+    }
+    return all;
+  };
+  for (const t of techs.values()) {
+    const all = before(t.id);
+    if (t.cost.energy) assert.ok(t.id === 'orbital_solar' || all.has('orbital_solar'), t.id + ' costs energy before solar power');
+  }
+  assert.ok(before('ftl1').has('exotic_matter'));
+});
+
+test('engine: costs grow per purchase, and Max buys exactly what is affordable', () => {
+  const E = EE.engine;
+  const drones = E.building('drones');
+  const g = EE.data.sol.growth;
+  assert.equal(E.costOf(drones, 0, 1).materials, 10);
+  assert.ok(Math.abs(E.costOf(drones, 1, 1).materials - 10 * g) < 1e-9);
+  const three = 10 + 10 * g + 10 * g * g;
+  assert.ok(Math.abs(E.costOf(drones, 0, 3).materials - three) < 1e-9);
+  assert.equal(E.maxAffordable(drones, 0, { materials: three }), 3);
+  assert.equal(E.maxAffordable(drones, 0, { materials: three - 0.01 }), 2);
+  assert.equal(E.maxAffordable(drones, 0, { materials: 9.99 }), 0);
+  const huge = E.maxAffordable(drones, 40, { materials: 1e30 });
+  assert.ok(huge > 0 && Number.isFinite(huge));
+  assert.ok(E.canPay({ materials: 1e30 }, E.costOf(drones, 40, huge)));
+  assert.ok(!E.canPay({ materials: 1e30 }, E.costOf(drones, 40, huge + 1)));
+
+  const s = EE.state.create(0);
+  s.resources.materials = 100;
+  assert.deepEqual(E.plan(s, 'drones', '1'), { count: 1, cost: { materials: 10 }, ok: true });
+  assert.equal(E.plan(s, 'drones', '10').ok, false);            // 10 drones cost about 203
+  assert.equal(E.plan(s, 'drones', 'max').count, E.maxAffordable(drones, 0, s.resources));
+  s.resources.materials = 5;
+  assert.deepEqual(E.plan(s, 'drones', 'max'), { count: 1, cost: { materials: 10 }, ok: false });  // quotes one
+
+  s.resources.materials = 100;
+  const n = E.buy(s, 'drones', 'max', 0);
+  assert.ok(n >= 5);
+  assert.equal(s.buildings.drones, n);
+  assert.equal(s.stats.built, n);
+  assert.ok(s.resources.materials >= 0 && s.resources.materials < E.costOf(drones, n, 1).materials);
+  assert.equal(s.seen.drones, true);
+  assert.ok(/first drone swarm/.test(s.log[s.log.length - 1].msg));
+  assert.equal(E.buy(s, 'drones', '10', 0), 0);                 // cannot afford ten more
+  assert.equal(E.buy(s, 'solar', '1', 0), 0);                   // locked until Orbital Solar Power
+  assert.equal(E.buy(s, 'nonsense', '1', 0), 0);
+
+  s.resources.materials = 1000;
+  assert.equal(s.unlocks.research, false);
+  assert.equal(E.buy(s, 'institute', '1', 0), 1);
+  assert.equal(s.unlocks.research, true, 'the first institute reveals research');
+  assert.ok(E.production(s).research > 0);
+});
+
+test('engine: structures appear when nearly affordable and stay', () => {
+  const E = EE.engine;
+  const s = EE.state.create(0);
+  const drones = E.building('drones');
+  assert.equal(E.isVisible(s, drones), false);
+  s.resources.materials = 5;                                    // half the price
+  assert.equal(E.isVisible(s, drones), true);
+  assert.equal(E.updateSeen(s), true);
+  s.resources.materials = 0;
+  assert.equal(E.isVisible(s, drones), true, 'seen once, shown for good');
+  assert.equal(E.updateSeen(s), false);
+  assert.equal(E.isVisible(s, E.building('solar')), false);
+  s.techs.orbital_solar = true;
+  assert.equal(E.isVisible(s, E.building('solar')), true, 'unlocked by research: shown at once');
+});
+
+test('engine: research effects, prerequisites and the FTL I flag', () => {
+  const E = EE.engine;
+  const s = EE.state.create(0);
+  assert.equal(E.canResearch(s, 'drill_heads'), false);         // no research yet
+  s.resources.research = 1e9;
+  s.resources.energy = 1e9;
+  s.resources.materials = 1e9;
+  assert.equal(E.canResearch(s, 'lunar_return'), false, 'needs Orbital Solar Power first');
+  assert.equal(E.rates(s).press, 1);
+  assert.equal(E.research(s, 'drill_heads', 0), true);
+  assert.equal(E.rates(s).press, 3, 'Composite Drill Heads triple each press');
+  assert.equal(E.research(s, 'drill_heads', 0), false, 'only once');
+  assert.equal(s.resources.research, 1e9 - 10);
+
+  s.buildings.drones = 4;
+  const base = E.production(s).materials;                       // Earth 1 + 4 × 0.5
+  assert.equal(base, 3);
+  E.research(s, 'swarm', 0);
+  assert.equal(E.production(s).materials, 5, 'Swarm Robotics doubles drones');
+  E.research(s, 'auto_mining', 0);
+  assert.equal(E.rates(s).auto, 5 * 3, 'Autonomous Mining presses 5 times a second');
+  assert.equal(E.production(s).materials, 5 + 15);
+  E.research(s, 'orbital_solar', 0);
+  E.research(s, 'plasma', 0);
+  const r = E.rates(s);
+  assert.ok(Math.abs(r.press - (3 + 0.05 * 5)) < 1e-9, 'Plasma Cutting adds 5% of the income before auto-mining');
+
+  s.buildings.institute = 10;
+  const research = E.production(s).research;
+  E.research(s, 'open_data', 0);
+  E.research(s, 'quantum', 0);
+  assert.ok(Math.abs(E.production(s).research - research * 6) < 1e-9);
+
+  for (const t of EE.data.research) if (t.id !== 'ftl1') s.techs[t.id] = true;
+  s.time.cycle = 1234;
+  assert.equal(s.flags.ftl1, false);
+  assert.equal(E.research(s, 'ftl1', 0), true);
+  assert.equal(s.flags.ftl1, true);
+  assert.equal(s.stats.ftl1At, 1234);
+  assert.ok(/FTL I is complete/.test(s.log[s.log.length - 1].msg));
+});
+
+test('engine: Max all spends greedily and never overspends', () => {
+  const E = EE.engine;
+  const s = EE.state.create(0);
+  s.techs.orbital_solar = true;
+  s.techs.lunar_return = true;
+  s.resources.materials = 50000;
+  s.resources.energy = 3000;
+  const n = E.buyAll(s, 0);
+  assert.ok(n > 20);
+  assert.equal(s.stats.built, n);
+  for (const r of EE.data.resourceIds) assert.ok(s.resources[r] >= 0);
+  for (const def of EE.data.sol.buildings) {
+    if (!E.isVisible(s, def)) continue;
+    assert.equal(E.canPay(s.resources, E.costOf(def, s.buildings[def.id] || 0, 1)), false, def.id + ' is still affordable');
+  }
+  assert.equal(E.buyAll(s, 0), 0);
+});
+
+test('state: version 1 saves upgrade, and bad structure data is dropped', () => {
+  const v1 = {
+    version: 1, created: 5, lastTick: 10, resources: { materials: 50, energy: 0, research: 0 },
+    settings: { notation: 'scientific', autosave: 30 }, ui: { tab: 'earth' },
+  };
+  const s = EE.state.normalize(JSON.parse(JSON.stringify(v1)), 99);
+  assert.equal(s.version, EE.state.VERSION);
+  assert.equal(s.ui.tab, 'sol');
+  assert.equal(s.resources.materials, 50);
+  assert.deepEqual(s.buildings, {});
+  assert.equal(s.settings.buy, '1');
+  assert.equal(s.settings.notation, 'scientific');
+  assert.equal(s.flags.ftl1, false);
+
+  const bad = EE.state.create(0);
+  bad.buildings = { drones: 3, institute: 2.5, solar: -1, lunar: 'x', ghost: 4 };
+  bad.techs = { drill_heads: true, swarm: 1, ghost: true };
+  bad.seen = { drones: true, ghost: true };
+  bad.settings.buy = '100';
+  const t = EE.state.normalize(JSON.parse(JSON.stringify(bad)), 0);
+  assert.deepEqual(t.buildings, { drones: 3 });
+  assert.deepEqual(t.techs, { drill_heads: true });
+  assert.deepEqual(t.seen, { drones: true });
+  assert.equal(t.settings.buy, '1');
+});
+
+test('sim: FTL I takes 10 to 30 minutes of active play', () => {
+  const sim = require('./sim.js');
+  const active = sim.run({ cps: 4, every: 1, hours: 1 });
+  assert.ok(active.ftl1At >= 600 && active.ftl1At <= 1800, 'active: ' + active.ftl1At + ' s');
+  const idle = sim.run({ cps: 0, every: 300, hours: 2 });
+  assert.ok(idle.ftl1At > active.ftl1At && idle.ftl1At <= 3600, 'idle: ' + idle.ftl1At + ' s');
 });
 
 test('save: export strings round trip, including non-ASCII text', () => {

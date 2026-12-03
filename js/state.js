@@ -3,7 +3,8 @@
 (function (EE) {
   'use strict';
 
-  const VERSION = 1;
+  const VERSION = 2;
+  const BUY_MODES = ['1', '10', 'max'];
 
   function create(now) {
     const t = typeof now === 'number' ? now : Date.now();
@@ -15,17 +16,26 @@
       resources: { materials: 0, energy: 0, research: 0 },
       lifetime: { materials: 0, energy: 0, research: 0 },
       unlocks: { energy: false, research: false },
-      stats: { mined: 0, minePresses: 0, offlineSeconds: 0 },
+      buildings: {}, // building id → number owned
+      techs: {},     // technology id → true once researched
+      seen: {},      // building id → true once it has been shown
+      flags: { ftl1: false },
+      stats: { mined: 0, minePresses: 0, offlineSeconds: 0, built: 0, ftl1At: 0 },
       time: { cycle: 0, total: 0 },  // simulated seconds: this Big Bang cycle, all time
-      settings: { notation: 'named', autosave: 10 },
-      ui: { tab: 'earth' },
+      settings: { notation: 'named', autosave: 10, buy: '1' },
+      ui: { tab: 'sol' },
       logSeq: 0,
       log: [],       // oldest first: { id, t, msg }
     };
   }
 
   // migrations[n] turns a version-n save into a version-(n + 1) save.
-  const migrations = {};
+  const migrations = {
+    1: (s) => {  // 0.2.0: the Earth tab became the Sol tab
+      if (s.ui && s.ui.tab === 'earth') s.ui.tab = 'sol';
+      return s;
+    },
+  };
 
   function isObj(v) {
     return v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -33,7 +43,7 @@
 
   // Lays `raw` over the defaults: keys and types come from `def`, so missing fields get
   // defaults and wrongly typed or unknown fields are dropped. A default of {} marks a map
-  // with free keys (research levels and the like in later milestones): copied as given.
+  // with free keys (buildings, techs): copied as given, then checked in normalize().
   function merge(def, raw) {
     if (!isObj(raw)) return def;
     const out = {};
@@ -45,6 +55,13 @@
       else if (typeof d === 'number') out[k] = typeof r === 'number' && Number.isFinite(r) ? r : d;
       else out[k] = typeof r === typeof d ? r : d;
     }
+    return out;
+  }
+
+  // Keeps only known ids whose values pass `ok`.
+  function cleanMap(map, ids, ok) {
+    const out = {};
+    for (const id of ids) if (Object.prototype.hasOwnProperty.call(map, id) && ok(map[id])) out[id] = map[id];
     return out;
   }
 
@@ -68,8 +85,13 @@
       out.resources[id] = Math.max(0, out.resources[id]);
       out.lifetime[id] = Math.max(0, out.lifetime[id]);
     }
+    const buildingIds = EE.data.sol.buildings.map((b) => b.id);
+    out.buildings = cleanMap(out.buildings, buildingIds, (n) => Number.isInteger(n) && n > 0);
+    out.techs = cleanMap(out.techs, EE.data.research.map((t) => t.id), (x) => x === true);
+    out.seen = cleanMap(out.seen, buildingIds, (x) => x === true);
     if (!EE.format.NOTATIONS.includes(out.settings.notation)) out.settings.notation = 'named';
     if (!EE.config.AUTOSAVE_CHOICES.includes(out.settings.autosave)) out.settings.autosave = 10;
+    if (!BUY_MODES.includes(out.settings.buy)) out.settings.buy = '1';
     out.log = out.log
       .filter((e) => isObj(e) && typeof e.id === 'number' && typeof e.t === 'number' && typeof e.msg === 'string')
       .slice(-EE.config.LOG_LIMIT)
@@ -83,5 +105,5 @@
     if (s.log.length > EE.config.LOG_LIMIT) s.log.splice(0, s.log.length - EE.config.LOG_LIMIT);
   }
 
-  EE.state = { VERSION, create, normalize, log, migrations };
+  EE.state = { VERSION, BUY_MODES, create, normalize, log, migrations };
 })(globalThis.EE);

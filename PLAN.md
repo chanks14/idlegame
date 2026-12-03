@@ -279,7 +279,7 @@ Each gives a small permanent multiplier (e.g. +1% to all production, multiplicat
 - **Cloud save** (claude.ai only): written every 60 s while visible and when hidden. On load, a cloud save newer than the local one wins, with its offline time simulated.
 - **Export/import:** `EXODUS:` + base64-encoded JSON, with copy and paste buttons. Validated before applying. The replaced game goes to a backup slot with a Restore button; Erase progress needs RESET typed.
 - **Stats page:** colonies per tier, galaxies held, waves, % of universe, lifetime totals, time played (this cycle / total), jumps, Big Bangs, fastest jump.
-- **Buy max / hotkeys:** buy-1 / buy-10 / buy-max toggle. Keys: `M` mine, `1–9` switch tabs, `B` buy max on the selected item, `J` jump (with confirm), `S` save.
+- **Buy max / hotkeys:** buy-1 / buy-10 / buy-max toggle. Keys: `M` mine, `1–9` switch tabs, `B` buy the most of every structure ("Max all"; there is no selected item in a text UI), `J` jump (with confirm), `S` save.
 - **Settings:** notation, autosave interval, confirm dialogs on/off, hard reset (typed confirm).
 
 ---
@@ -289,9 +289,9 @@ Each gives a small permanent multiplier (e.g. +1% to all production, multiplicat
 Each milestone should be playable and committed before moving on.
 
 1. ✅ **Skeleton:** namespace, state, fixed-step loop, save/load and export/import, `format.js` with unit tests (a small `tools/test.js` in Node). *Done when:* a counter ticks, survives a reload, and exports/imports. Also built: cloud saves, backups, offline catch-up (12 h cap), the Mine button and M/S/1–9 keys, and `tools/smoke.js`.
-2. **Sol phase:** Mine button, Sol buildings with growing costs, buy-max, first research chain up to FTL I. *Done when:* FTL I can be reached in about 10–30 min of play.
+2. ✅ **Sol phase:** Mine button, Sol buildings with growing costs, buy-max, first research chain up to FTL I. *Done when:* FTL I can be reached in about 10–30 min of play. Built: 8 structures, 19 technologies, buy modes ×1/×10/Max, Max all (B key), Research tab, and the pacing bot `tools/sim.js` (FTL I at about 22 min active, 45 min checking in every 5 min).
 3. **Colony ships:** build and launch, the named-star list, log, upgrades, the 100-colony milestone that removes the panel.
-4. **Expansion engine:** anchor tables and interpolation, tiers, capacity, logistic growth, Expansion tab. Write `tools/sim.js` here.
+4. **Expansion engine:** anchor tables and interpolation, tiers, capacity, logistic growth, Expansion tab. Extend `tools/sim.js` (written in milestone 2 for the Sol phase) to the galaxy.
 5. **Research tree:** all branches, tier stages I–IV, repeatables, infrastructure repeatables, data-driven rendering.
 6. **Intergalactic Jumps:** galaxy waves, the jump cost formula, branching factor, Ark Cores and Ark tree, structure milestones, Intergalactic tab. No reset logic is needed here.
 7. **QoL:** offline progress plus summary, stats, achievements, hotkeys, settings, tooltips.
