@@ -123,6 +123,15 @@ textarea{resize:vertical;font:13px/1.5 ui-monospace,"SF Mono",Menlo,Consolas,mon
 .stats{border-collapse:collapse;width:100%;max-width:640px}
 .stats th{padding:12px 16px 12px 0;border-bottom:1px solid var(--line);color:var(--dim);font-weight:400;text-align:left}
 .stats td{padding:12px 0;border-bottom:1px solid var(--line);text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.named th{color:var(--ink)}
+.named td{vertical-align:top}
+.named td+td{padding-left:16px}
+.note2{display:block;margin-top:2px;font-size:14px;color:var(--dim)}
+.regions thead th{padding-top:0;font-size:14px;white-space:nowrap}
+.regions thead th+th{padding:0 0 12px 16px;text-align:right}
+.regions .tag{font-size:14px;color:var(--dim)}
+.regions .here th>span:first-child,.regions .here .tag{color:var(--blue-hi);font-weight:500}
+.regions .ahead th>span:first-child,.regions .ahead td{color:var(--dim)}
 
 .foot{display:flex;flex-wrap:wrap;justify-content:space-between;gap:6px 16px;padding:14px var(--edge);border-top:1px solid var(--line);color:var(--dim);font-size:13px}
 .toast{position:fixed;left:50%;bottom:24px;z-index:5;max-width:min(92vw,480px);padding:12px 18px;border-radius:10px;background:var(--ink);color:var(--bg);font-weight:500;opacity:0;pointer-events:none;transform:translate(-50%,16px);transition:opacity .2s,transform .2s}

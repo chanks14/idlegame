@@ -6,7 +6,7 @@
   const F = EE.format;
   const $ = (id) => document.getElementById(id);
   const S = () => EE.game.state;
-  const cur = { rates: null, prod: null, now: 0, plans: {} };  // computed once per refresh
+  const cur = { rates: null, prod: null, now: 0, plans: {}, colonies: 0, growth: 0, fill: null, model: null };  // once per refresh
   const RES_NAME = {};
   for (const r of EE.data.resources) RES_NAME[r.id] = r.name.toLowerCase();
 
@@ -94,8 +94,9 @@
       return h('div', { class: 'res-item' }, h('dt', { text: r.name }), h('dd', null, val, rate));
     });
     if (s.flags.ftl1) {
-      const val = res.text(h('span', { class: 'res-val', id: 'res-colonies' }), () => F.int(S().fleet.founded));
-      const of = res.text(h('span', { class: 'res-rate' }), () => (EE.engine.fleetOpen(S()) ? 'of ' + EE.data.fleet.goal : ''));
+      const val = res.text(h('span', { class: 'res-val', id: 'res-colonies' }), () => F.int(cur.colonies));
+      const of = res.text(h('span', { class: 'res-rate' }), () => (EE.engine.fleetOpen(S()) ? 'of ' + EE.data.fleet.goal
+        : EE.engine.expansionOpen(S()) ? F.rate(cur.growth) : ''));
       items.push(h('div', { class: 'res-item' }, h('dt', { text: 'Colonies' }), h('dd', null, val, of)));
     }
     $('res').replaceChildren(...items);
@@ -110,6 +111,7 @@
       id: 'fleet', label: 'Fleet', visible: (s) => EE.engine.fleetOpen(s), build: buildFleet, sig: fleetSig,
       alert: fleetReady, alertText: ', a ship can be built or launched',
     },
+    { id: 'expansion', label: 'Expansion', visible: (s) => EE.engine.expansionOpen(s), build: buildExpansion, sig: expansionSig },
     {
       id: 'research', label: 'Research', visible: (s) => s.unlocks.research, build: buildResearch, sig: researchSig,
       alert: researchReady, alertText: ', a technology is ready',
@@ -130,7 +132,10 @@
   function renderTabs() {
     const s = S();
     const vis = visibleTabs();
-    if (!vis.some((t) => t.id === s.ui.tab)) s.ui.tab = vis[0].id;
+    if (!vis.some((t) => t.id === s.ui.tab)) {
+      // The Expansion tab takes the Fleet tab's place when the hundredth colony is founded.
+      s.ui.tab = s.ui.tab === 'fleet' && vis.some((t) => t.id === 'expansion') ? 'expansion' : vis[0].id;
+    }
     const sig = vis.map((t) => t.id).join();
     if (sig !== tabSig) {
       tabSig = sig;
@@ -211,6 +216,10 @@
     if (e.type === 'queue') return 'The yard takes ' + e.add + ' more ships on order';
     if (e.type === 'autoLaunch') return 'Ready ships launch themselves';
     if (e.type === 'autoBuild') return 'The yard orders ships by itself';
+    if (e.type === 'frontier') {
+      const E = EE.engine;
+      return 'Reaches ' + E.regionLine(e.ly).name + ', ' + F.distance(e.ly) + ': ' + F.short(E.systemsWithin(e.ly)) + ' star systems';
+    }
     return '';
   }
 
@@ -242,7 +251,7 @@
 
   function etaText(cost) {
     const s = S();
-    const t = EE.engine.eta(s.resources, cost, cur.prod);
+    const t = EE.engine.etaGrowing(s, cost, cur.rates, cur.model);
     if (!(t > 0)) return '';
     if (!Number.isFinite(t)) {
       const r = Object.keys(cost).find((k) => s.resources[k] < cost[k] && !(cur.prod[k] > 0));
@@ -271,8 +280,8 @@
     return h('section', { class: 'goal', id: 'sustained' },
       h('h2', { text: 'Self-Sustaining Expansion' }),
       EE.data.fleet.interlude.map((line) => h('p', { text: line })),
-      h('p', { class: 'dim', text: 'Reached after ' + F.time(S().stats.colony100At) + ' of play. The expansion engine comes in the ' +
-        'next build; Sol and the colonies keep producing in the meantime.' }));
+      h('p', { class: 'dim', text: 'Reached after ' + F.time(S().stats.colony100At) + ' of play. From here the colonies settle every ' +
+        'world within the frontier by themselves. FTL II, in Research, carries the frontier past ' + EE.data.fleet.reach + ' light-years.' }));
   }
 
   // ----- Sol -----
@@ -280,8 +289,8 @@
 
   function solSig(s) {
     const E = EE.engine;
-    return EE.data.sol.buildings.map((d) => (E.isVisible(s, d) ? 1 : 0)).join('') + (s.flags.ftl1 ? 'F' : '') +
-      (s.flags.selfSustaining ? 'S' : '') + (s.unlocks.research ? 'R' : '');
+    return EE.data.sol.buildings.map((d) => (E.isVisible(s, d) ? 1 : 0)).join('') + (E.fleetOpen(s) ? 'F' : '') +
+      (s.unlocks.research ? 'R' : '');
   }
 
   function pressText() {
@@ -300,8 +309,7 @@
   function buildSol(el, b) {
     const s = S();
     const E = EE.engine;
-    if (s.flags.selfSustaining) el.append(sustainPanel());
-    else if (s.flags.ftl1) el.append(ftlPanel());
+    if (E.fleetOpen(s)) el.append(ftlPanel());
 
     const mineBtn = h('button', { class: 'btn', type: 'button', id: 'mine' }, 'Mine', h('kbd', { 'aria-hidden': 'true', text: 'M' }));
     mineBtn.addEventListener('click', () => mine(mineBtn));
@@ -448,7 +456,8 @@
       b.text(h('p', { class: 'sub' }), () => {
         const n = S().fleet.founded;
         const each = E.colonyOutput(m());
-        return 'of ' + FL.goal + '. ' + (n ? 'Together they make ' + outText(each, n) : 'Each one makes ' + outText(each)) + '.';
+        return 'of ' + FL.goal + '. ' + (n ? 'Together they make ' + outText(each, E.colonyEquivalents(S()))
+          : 'Each one makes ' + outText(each, E.yieldOf(E.tierOf(next().type)))) + '.';
       }),
     );
 
@@ -562,7 +571,118 @@
     refresh();
   }
 
+
+  // ----- Expansion (from the hundredth colony) -----
+  // A share of the galaxy, readable when it is tiny.
+  function share(frac) {
+    return frac > 0 && frac < 1e-5 ? 'under 0.001%' : pct(frac);
+  }
+
+  function reachOf(t) {
+    let ly = 0;
+    for (const e of t.effects) if (e.type === 'frontier') ly = Math.max(ly, e.ly);
+    return ly;
+  }
+
+  // The next FTL drive: the first technology that moves the frontier past where it is.
+  function nextDrive(s) {
+    const f = EE.engine.frontier(s);
+    return EE.data.research.find((t) => !s.techs[t.id] && reachOf(t) > f) || null;
+  }
+
+  function expansionSig(s) {
+    const d = nextDrive(s);
+    return EE.engine.frontier(s) + (d ? d.id : '');
+  }
+
+  function buildExpansion(el, b) {
+    const s = S();
+    const E = EE.engine;
+    const R = EE.data.galaxy.regions;
+    const ly = E.frontier(s);
+    const here = Math.max(0, E.regionIndex(ly));
+    const drive = nextDrive(s);
+    const local = { counts: null, room: null };
+    b.run(() => {
+      local.counts = E.colonyCounts(S());
+      local.room = E.room(S(), cur.rates.mods);
+    });
+
+    if (ly <= EE.data.fleet.reach) el.append(sustainPanel());
+    if (!drive && here === R.length - 1) {
+      el.append(h('section', { class: 'goal', id: 'galaxy-reach' },
+        h('h2', { text: 'The whole Milky Way is in reach' }),
+        h('p', { text: 'Every one of its ' + F.short(EE.data.galaxy.systems) + ' star systems is inside the frontier.' }),
+        h('p', { class: 'dim', text: 'Intergalactic travel comes in a later build. The colonies keep filling the galaxy in the meantime.' })));
+    }
+
+    el.append(
+      h('h2', { class: 'label', text: 'Colonies' }),
+      b.text(h('p', { class: 'big', id: 'colonies-total' }), () => F.int(cur.colonies)),
+      h('p', { class: 'sub' }, b.text(h('span'), () => F.rate(cur.growth)),
+        b.text(h('span', { class: 'dim' }), () => ' · ' + share(cur.colonies / E.galaxyRoom(S())) + ' of the Milky Way settled')),
+    );
+
+    // The frontier and how full it is.
+    const filled = () => cur.fill.colonies / cur.fill.reach;
+    const full = h('p', { class: 'note', id: 'frontier-full' });
+    if (drive) {
+      b.text(full, () => 'The frontier is full. ' + drive.name.split(':')[0] + ', in Research, carries it to ' +
+        E.regionLine(reachOf(drive)).name + '.');
+    }
+    b.prop(full, 'hidden', () => !drive || cur.fill.seconds > 0);
+    const rows = [
+      ['Frontier', () => F.distance(ly) + ' from Sol'],
+      ['Star systems in reach', () => F.int(E.systemsWithin(ly))],
+      ['Room for colonies', () => F.int(cur.fill.reach)],
+      ['Filled', () => pct(filled())],
+      ['Growth', () => (cur.colonies > 0 ? pct((cur.growth / cur.colonies) * 60) : '0%') + ' a minute'],
+      ['Nearly full in', () => (cur.fill.seconds > 0 ? F.time(Math.ceil(cur.fill.seconds)) : 'Full')],
+      drive && ['Next drive', () => drive.name.split(':')[0] + ', to ' + F.distance(reachOf(drive))],
+    ].filter(Boolean);
+    el.append(
+      h('h2', { class: 'label section-head', text: 'Frontier' }),
+      full,
+      h('div', { class: 'scroll' }, h('table', { class: 'stats', id: 'frontier' }, h('tbody', null, rows.map(([label, fn]) =>
+        h('tr', null, h('th', { scope: 'row', text: label }), b.text(h('td'), fn)))))),
+    );
+
+    // Colonies by kind of world.
+    const worlds = EE.data.tiers.map((t) => {
+      const st = t.stages[0];
+      const stage = t.stages.length > 1 ? 'Stage I: ' + st.name + ' · ' + pct(E.yieldOf(t)) + ' yield' : st.name + ' · full yield';
+      return h('tr', { id: 'world-' + t.id },
+        h('th', { scope: 'row' }, h('span', { text: t.name }), h('span', { class: 'note2', text: stage })),
+        b.text(h('td'), () => F.int(local.counts[t.id])),
+        b.text(h('td', { class: 'dim' }), () => 'of ' + F.int(local.room[t.id])));
+    });
+    el.append(
+      h('h2', { class: 'label section-head', text: 'Worlds' }),
+      h('div', { class: 'scroll' }, h('table', { class: 'stats named', id: 'worlds' }, h('tbody', null, worlds))),
+    );
+
+    // The regions on the way across the galaxy.
+    const ladder = R.map((x, i) => {
+      const by = i > here ? EE.data.research.find((t) => reachOf(t) >= x.ly) : null;
+      const tag = i === here ? 'frontier' : by ? by.name.split(':')[0] : '';
+      return h('tr', { class: i < here ? 'reached' : i === here ? 'here' : 'ahead' },
+        h('th', { scope: 'row' }, h('span', { text: x.name }), tag ? h('span', { class: 'tag', text: ' · ' + tag }) : null,
+          h('span', { class: 'note2', text: x.about })),
+        h('td', { text: F.distance(x.ly) }),
+        h('td', { text: F.short(x.systems) }));
+    });
+    el.append(
+      h('h2', { class: 'label section-head', text: 'Regions' }),
+      h('div', { class: 'scroll' }, h('table', { class: 'stats named regions', id: 'regions' },
+        h('thead', null, h('tr', null, h('th', { scope: 'col', text: 'Region' }), h('th', { scope: 'col', text: 'From Sol' }),
+          h('th', { scope: 'col', text: 'Star systems' }))),
+        h('tbody', null, ladder))),
+    );
+  }
+
   // ----- Research -----
+  const FLAG_WAIT = { selfSustaining: 'the hundredth colony' };
+
   function researchSig(s) {
     const E = EE.engine;
     return EE.data.research.map((t) => (s.techs[t.id] ? 2 : E.techAvailable(s, t) ? 1 : 0)).join('');
@@ -585,12 +705,17 @@
     const open = EE.data.research.filter((t) => E.techAvailable(s, t))
       .sort((x, y) => (x.cost.research || 0) - (y.cost.research || 0));
     const done = EE.data.research.filter((t) => s.techs[t.id]);
-    const locked = EE.data.research.length - open.length - done.length;
+    // Technologies whose research is done but that wait for a milestone (data/research.js needsFlag).
+    const waiting = EE.data.research.filter((t) => !done.includes(t) && !open.includes(t) && (t.needs || []).every((n) => s.techs[n]));
+    const locked = EE.data.research.length - open.length - done.length - waiting.length;
 
     if (open.length) {
       el.append(h('h2', { class: 'label section-head', text: 'Available' }), h('div', { class: 'ledger' }, open.map((t) => techRow(t, b))));
-    } else if (!locked) {
+    } else if (!locked && !waiting.length) {
       el.append(h('p', { class: 'note', text: 'Everything known has been researched.' }));
+    }
+    for (const t of waiting) {
+      el.append(h('p', { class: 'note', text: t.name + ' opens with ' + (FLAG_WAIT[t.needsFlag] || 'a later milestone') + '.' }));
     }
     if (locked) {
       el.append(h('p', { class: 'dim', text: locked + (locked === 1 ? ' more technology needs' : ' more technologies need') + ' earlier research first.' }));
@@ -610,7 +735,9 @@
     b.prop(btn, 'disabled', () => !E.canResearch(S(), t.id));
     btn.addEventListener('click', () => {
       if (!E.research(S(), t.id, Date.now())) return;
-      if (S().flags.ftl1 && t.effects.some((e) => e.type === 'flag')) toast('FTL I is complete.');
+      const reach = t.effects.find((e) => e.type === 'frontier');
+      if (t.id === 'ftl1') toast('FTL I is complete.');
+      else if (reach) toast('The frontier reaches ' + E.regionLine(reach.ly).name + '.');
       refresh();
     });
     return h('div', { class: 'item tech', id: 't-' + t.id },
@@ -625,7 +752,7 @@
 
   // ----- Stats -----
   function statsSig(s) {
-    return String(!!s.unlocks.energy) + !!s.unlocks.research + !!s.flags.ftl1;
+    return String(!!s.unlocks.energy) + !!s.unlocks.research + !!s.flags.ftl1 + !!s.flags.selfSustaining;
   }
 
   function buildStats(el, b) {
@@ -636,7 +763,10 @@
       ['Time simulated while away', () => F.time(S().stats.offlineSeconds)],
       ['Time to FTL I', () => (S().stats.ftl1At ? F.time(S().stats.ftl1At) : 'Not yet')],
       s.flags.ftl1 && ['Time to 100 colonies', () => (S().stats.colony100At ? F.time(S().stats.colony100At) : 'Not yet')],
-      s.flags.ftl1 && ['Colonies founded', () => F.int(S().fleet.founded)],
+      s.flags.selfSustaining && ['Colonies', () => F.int(cur.colonies)],
+      s.flags.selfSustaining && ['Share of the Milky Way settled', () => share(cur.colonies / EE.engine.galaxyRoom(S()))],
+      s.flags.selfSustaining && ['Frontier', () => F.distance(EE.engine.frontier(S()))],
+      s.flags.ftl1 && ['Colonies founded by ship', () => F.int(S().fleet.founded)],
       s.flags.ftl1 && ['Colony ships built', () => F.int(S().stats.shipsBuilt)],
       s.flags.ftl1 && ['Distance flown by colony ships', () => F.distance(S().stats.lyFlown)],
       ['Materials produced', () => F.int(S().lifetime.materials)],
@@ -827,6 +957,10 @@
     EE.engine.updateSeen(s);
     cur.rates = EE.engine.rates(s);
     cur.prod = cur.rates.prod;
+    cur.colonies = EE.engine.colonyTotal(s);
+    cur.growth = EE.engine.colonyGrowth(s, cur.rates.mods);
+    cur.fill = EE.engine.expansionOpen(s) ? EE.engine.frontierFill(s, cur.rates.mods, 0.99) : null;
+    cur.model = EE.engine.growthModel(s, cur.rates);
     cur.now = Date.now();
     cur.plans = {};
     renderResources();

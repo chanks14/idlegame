@@ -26,11 +26,12 @@
 index.html          entry; script order matters (namespace → config → data → format → state → engine → save → cloud → ui → input → main)
 css/style.css       one night-sky palette, Jost type
 js/config.js        timing, saving and limit constants
-js/data/            content and balance: resources, sol (buildings), research (tech tree), tiers (world kinds),
-                    stars (the real colony sites within 20 ly), fleet (colony ships and the 100-colony milestone)
+js/data/            content and balance: resources, sol (buildings), research (tech tree), tiers (world kinds and
+                    stages), stars (the real colony sites within 20 ly), fleet (colony ships and the 100-colony
+                    milestone), galaxy (the Milky Way's regions, growth rate and colony output)
 js/format.js        numbers (named / scientific / engineering), time, %, distance
 js/state.js         default state, normalize (validate + repair), migrations, log
-js/engine.js        all game math: production, costs, buying, research, colony ships, catch-up
+js/engine.js        all game math: production, costs, buying, research, colony ships, the expansion, catch-up
 js/save.js          localStorage, export strings, backups
 js/cloud.js         cloud saves on claude.ai (per-player db document data/users/<id>/save)
 js/ui.js            tabs, views, header, log, toasts

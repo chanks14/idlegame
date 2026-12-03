@@ -1,5 +1,5 @@
-// Exodus Engine: technologies (PLAN.md §8): the Sol chain that ends in FTL I, then the colony-ship
-// phase (data/fleet.js).
+// Exodus Engine: technologies (PLAN.md §8): the Sol chain that ends in FTL I, the colony-ship phase
+// (data/fleet.js), then the FTL drives that carry the frontier across the galaxy (data/galaxy.js).
 //
 // needs:   technologies that must be researched first
 // cost:    paid once (tune)
@@ -14,6 +14,8 @@
 //                                             the energy to launch it
 //          queue      { add }                 the yard takes this many more ships on order
 //          autoLaunch, autoBuild              ready ships launch themselves; the yard reorders by itself
+//          frontier   { ly }                  the colonies can reach every star within ly of Sol
+// needsFlag: a story flag that must be set first (selfSustaining: the hundredth colony)
 // Any technology that costs energy needs orbital_solar, so energy is visible before it is asked for.
 (function (EE) {
   'use strict';
@@ -110,7 +112,7 @@
     },
     {
       id: 'ftl1', name: 'FTL I: Alcubierre Prototype', cost: { research: 250000, energy: 1000000, materials: 6000000 }, needs: ['exotic_matter'],
-      effects: [{ type: 'flag', id: 'ftl1', text: 'Completes the Sol phase' }],
+      effects: [{ type: 'flag', id: 'ftl1', text: 'Completes the Sol phase' }, { type: 'frontier', ly: 20 }],
       about: 'A working warp drive. Its range covers the nearest stars.',
       log: 'FTL I is complete. The first warp drive holds its bubble, and the nearest stars are in reach.',
     },
@@ -165,6 +167,49 @@
       id: 'standing_orders', name: 'Standing Orders', cost: { research: 8000000 }, needs: ['autonav'],
       effects: [{ type: 'autoBuild' }],
       about: 'The yard keeps ships on order without being asked, whenever it can pay for the hulls.',
+    },
+
+    // ----- the frontier (after the hundredth colony; costs tuned by tools/sim.js) -----
+    {
+      id: 'ftl2', name: 'FTL II: Compact Bubbles', cost: { research: 7e7, energy: 1.5e8, materials: 8e7 }, needs: ['ftl1'],
+      needsFlag: 'selfSustaining',
+      effects: [{ type: 'frontier', ly: 50 }],
+      about: 'A bubble only atoms wide on the outside, with room for a ship inside. A trip takes a tiny fraction of the energy it did.',
+    },
+    {
+      id: 'ftl3', name: 'FTL III: Positive-Energy Solitons', cost: { research: 1e10, energy: 1.9e10, materials: 1.4e10 }, needs: ['ftl2'],
+      effects: [{ type: 'frontier', ly: 153 }],
+      about: 'Warp bubbles shaped from ordinary energy instead of exotic matter. Any fusion plant can feed one.',
+    },
+    {
+      id: 'ftl4', name: 'FTL IV: Horizon Steering', cost: { research: 2.9e11, energy: 5.4e11, materials: 4e11 }, needs: ['ftl3'],
+      effects: [{ type: 'frontier', ly: 444 }],
+      about: 'The front of a bubble is cut off from the ship inside it. Control lattices laid ahead of time let pilots steer it anyway.',
+    },
+    {
+      id: 'ftl5', name: 'FTL V: Bow-Wave Venting', cost: { research: 6.3e12, energy: 1.2e13, materials: 8.8e12 }, needs: ['ftl4'],
+      effects: [{ type: 'frontier', ly: 1344 }],
+      about: 'Particles swept up on a long trip would arrive as a blast of radiation. Venting them on the way makes long voyages safe for the colony at the end.',
+    },
+    {
+      id: 'ftl6', name: 'FTL VI: Pulsar Navigation', cost: { research: 1.3e14, energy: 2.5e14, materials: 1.9e14 }, needs: ['ftl5'],
+      effects: [{ type: 'frontier', ly: 3000 }],
+      about: 'Millisecond pulsars serve as a clock and a map, so a ship can fix its position anywhere in the arm.',
+    },
+    {
+      id: 'ftl7', name: 'FTL VII: Spacetime Tubes', cost: { research: 9.7e14, energy: 1.8e15, materials: 1.4e15 }, needs: ['ftl6'],
+      effects: [{ type: 'frontier', ly: 10000 }],
+      about: 'The first ship on a route leaves a tube of altered spacetime behind it, and every ship after it rides the tube.',
+    },
+    {
+      id: 'ftl8', name: 'FTL VIII: Core Transit', cost: { research: 1.8e16, energy: 3.5e16, materials: 2.6e16 }, needs: ['ftl7'],
+      effects: [{ type: 'frontier', ly: 26000 }],
+      about: 'Hardened bubbles cross the crowded, radiation-soaked stars of the bulge.',
+    },
+    {
+      id: 'ftl9', name: 'FTL IX: Galactic Tube Network', cost: { research: 5.4e17, energy: 1e18, materials: 7.5e17 }, needs: ['ftl8'],
+      effects: [{ type: 'frontier', ly: 76000 }],
+      about: 'Tubes run from every arm of the galaxy to every other. No star in the Milky Way is out of reach.',
     },
   ];
 })(globalThis.EE);

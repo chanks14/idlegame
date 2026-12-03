@@ -89,6 +89,11 @@
     return num(x, Object.assign({}, opts, { int: true }));
   }
 
+  // For prose: num() without trailing zeros ("16 million", "2.2 billion", "1e21").
+  function short(x, opts) {
+    return num(x, opts).replace(/(\.\d*?)0+(?=[\se]|$)/, '$1').replace(/\.(?=[\se]|$)/, '');
+  }
+
   function rate(x, opts) {
     return (x > 0 ? '+' : '') + num(x, opts) + '/s';
   }
@@ -125,10 +130,11 @@
     return sec < 2 ? 'just now' : time(sec) + ' ago';
   }
 
-  // Light-years: "4.37 ly", "26 kly", "2.54 Mly", "93 Gly".
+  // Light-years: "4.37 ly", "26,000 ly" (whole light-years inside a galaxy), "160 kly", "2.54 Mly", "93 Gly".
   const UNITS = [['ly', 1], ['kly', 1e3], ['Mly', 1e6], ['Gly', 1e9]];
   function distance(ly) {
     if (typeof ly !== 'number' || !Number.isFinite(ly) || ly < 0) return '?';
+    if (ly >= 999.5 && ly < 99999.5) return group(Math.round(ly)) + ' ly';
     let i = 0;
     while (i < UNITS.length - 1 && ly >= UNITS[i + 1][1]) i++;
     const show = (v) => {
@@ -146,6 +152,7 @@
     getNotation: () => notation,
     num,
     int,
+    short,
     rate,
     percent,
     time,

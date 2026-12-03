@@ -1,12 +1,13 @@
 // Browser smoke test: loads index.html in headless Chromium and plays through the milestone features
-// (saving, offline time, cloud and hot reload, the Sol phase, colony ships). Run: node tools/smoke.js [--shots <dir>]
+// (saving, offline time, cloud and hot reload, the Sol phase, colony ships, the expansion).
+// Run: node tools/smoke.js [--shots <dir>]
 'use strict';
 const path = require('node:path');
 const { chromium } = require('playwright');
 
 const ROOT = path.join(__dirname, '..');
 const URL = 'file://' + path.join(ROOT, 'index.html');
-for (const f of ['namespace', 'config', 'data/resources', 'data/sol', 'data/research', 'data/tiers', 'data/stars', 'data/fleet',
+for (const f of ['namespace', 'config', 'data/resources', 'data/sol', 'data/research', 'data/tiers', 'data/stars', 'data/fleet', 'data/galaxy',
   'format', 'state', 'engine', 'save']) {
   require(path.join(ROOT, 'js', f + '.js'));
 }
@@ -186,6 +187,7 @@ const seedOnce = (json) => {
     check(/FTL I is complete/.test(await page.textContent('#log')), 'FTL I writes its log entry');
     check(await page.isVisible('#tab-fleet'), 'FTL I opens the Fleet tab');
     check(await page.isVisible('#research-modular_hulls'), 'the colony-ship technologies come next');
+    check(/FTL II: Compact Bubbles opens with the hundredth colony/.test(await page.textContent('#view')), 'Research says when FTL II opens');
     await page.keyboard.press('1');
     check(/Fleet tab/.test(await page.textContent('#ftl-done')), 'the Sol tab points to the Fleet tab');
     check(/^0$/.test((await page.textContent('#res-colonies')).trim()), 'the header counts colonies');
@@ -257,20 +259,82 @@ const seedOnce = (json) => {
     check(true, 'the 100th colony is founded (auto-launch)');
     await page.waitForSelector('#sustained');
     check(!(await page.isVisible('#tab-fleet')), 'the Fleet tab is removed for good');
-    check((await st(() => EE.game.state.ui.tab)) === 'sol', 'the view returns to Sol');
+    check((await st(() => EE.game.state.ui.tab)) === 'expansion', 'the Expansion tab takes its place');
     check(/One hundred colonies/.test(await page.textContent('#sustained')), 'the interlude is shown');
     check(/Self-Sustaining Expansion/.test(await page.textContent('#log')), 'the milestone is logged');
     check(/Self-Sustaining Expansion/.test(await page.textContent('#toast')), 'the milestone gets a toast');
-    check((await page.textContent('#res-colonies')).trim() === '100', 'the header shows 100 colonies');
+    check(/^10\d$/.test((await page.textContent('#res-colonies')).trim()), 'the header shows about 100 colonies');
     await page.keyboard.press('c');
     check((await st(() => EE.game.state.fleet.queue)) === 0, 'the C key does nothing once the fleet stands down');
     await page.keyboard.press('s');
     await page.reload();
     await page.waitForFunction(() => window.EE && EE.game && document.querySelector('#sustained'));
     check(!(await page.isVisible('#tab-fleet')) && (await st(() => EE.game.state.fleet.founded)) === 100, 'it stays that way after a reload');
-    await page.keyboard.press('3');
+    await page.keyboard.press('4');
     check(/Time to 100 colonies\s*\d/.test(await page.textContent('#view')), 'Stats shows the time to 100 colonies');
     check(errors.length === 0, 'no page errors in the colony-ship phase' + (errors.length ? ': ' + errors.join(' | ') : ''));
+    await ctx.close();
+  }
+
+  // 1e. The expansion: the colonies spread, FTL drives move the frontier.
+  {
+    const base = EE.state.create(Date.now());
+    for (const t of EE.data.research) if (EE.data.research.indexOf(t) <= EE.data.research.findIndex((x) => x.id === 'ftl1')) base.techs[t.id] = true;
+    Object.assign(base.unlocks, { energy: true, research: true });
+    base.buildings.institute = 3;
+    base.fleet.founded = EE.data.fleet.goal;
+    Object.assign(base.stats, { ftl1At: 1300, colony100At: 3600 });
+    base.time.cycle = 3600;
+    base.ui.tab = 'expansion';
+    const s = EE.state.normalize(JSON.parse(JSON.stringify(base)), Date.now());
+    const { ctx, page, errors } = await open(browser, { init: seedOnce, arg: JSON.stringify(s) });
+    const st = (fn, arg) => page.evaluate(fn, arg);
+    const text = (sel) => page.textContent(sel);
+    check(await page.isVisible('#tab-expansion') && !(await page.isVisible('#tab-fleet')), 'the Expansion tab replaces the Fleet tab');
+    check(/^10\d$/.test((await text('#colonies-total')).trim()), 'the headline counts the colonies');
+    check(/\+0\.\d+\/s/.test(await page.textContent('#res')), 'the header shows colonies per second');
+    check(/20 ly from Sol/.test(await text('#frontier')) && /Star systems in reach\s*79/.test(await text('#frontier')), 'the frontier is the 79 systems within 20 ly');
+    check(/Next drive\s*FTL II, to 50 ly/.test(await text('#frontier')), 'the frontier table names the next drive');
+    check(/Orbital Habitats.*Stage I: Hollowed Asteroids · 10% yield\s*55\s*of 790/.test(await text('#world-habitat')), 'the worlds table lists habitats by stage');
+    const rows = await page.$$eval('#regions tbody tr', (trs) => trs.map((tr) => tr.className + ':' + tr.textContent));
+    check(rows.length === EE.data.galaxy.regions.length && /^here:the Solar Neighborhood · frontier/.test(rows[0]) && /^ahead:.*· FTL IX/.test(rows[rows.length - 1]),
+      'the regions table marks the frontier and the drive that reaches each region');
+    check(await page.isVisible('#sustained'), 'the interlude stays until the first new drive');
+
+    await page.keyboard.press('3');
+    check(/Reaches Vega, Arcturus and Capella, 50 ly: 1,200 star systems/.test(await text('#t-ftl2')), 'FTL II says where it reaches');
+    check(/affordable in/.test(await text('#t-ftl2')), 'FTL II says when it is affordable');
+    await st(() => { Object.assign(EE.game.state.resources, { materials: 1e9, energy: 1e9, research: 1e9 }); });
+    await page.waitForFunction(() => !document.querySelector('#research-ftl2').disabled);
+    await page.click('#research-ftl2');
+    check((await st(() => EE.engine.frontier(EE.game.state))) === 50, 'FTL II moves the frontier to 50 ly');
+    check(/The frontier reaches Vega, Arcturus and Capella\./.test(await text('#toast')), 'the new frontier gets a toast');
+    check(/The frontier reaches Vega, Arcturus and Capella, 50 ly from Sol: 1,200 star systems in reach\./.test(await text('#log')), 'and a log entry');
+    await page.keyboard.press('2');
+    check(!(await page.isVisible('#sustained')), 'the interlude goes once the frontier moves');
+    check(/50 ly from Sol/.test(await text('#frontier')) && /Next drive\s*FTL III, to 153 ly/.test(await text('#frontier')), 'the frontier table moves on');
+    check(await page.isHidden('#frontier-full'), 'no full-frontier note while there is room');
+
+    await st(() => {
+      const g = EE.game.state;
+      const room = EE.engine.room(g);
+      for (const id of Object.keys(room)) g.expansion.waves[0].colonies[id] = room[id];
+    });
+    await page.waitForSelector('#frontier-full', { state: 'visible' });
+    check(/The frontier is full\. FTL III, in Research, carries it to the Hyades\./.test(await text('#frontier-full')), 'a full frontier points to the next drive');
+    check(/Nearly full in\s*Full/.test(await text('#frontier')), 'the table says it is full');
+
+    await page.keyboard.press('4');
+    check(/Share of the Milky Way settled\s*under 0\.001%/.test(await text('#view')) && /Frontier\s*50 ly/.test(await text('#view')), 'Stats shows the share settled and the frontier');
+    await st(() => {
+      const g = EE.game.state;
+      for (const t of EE.data.research) g.techs[t.id] = true;
+      EE.ui.show('expansion');
+    });
+    await page.waitForSelector('#galaxy-reach');
+    check(/Intergalactic travel comes in a later build/.test(await text('#galaxy-reach')), 'the last drive puts the whole galaxy in reach');
+    check(!(await page.isVisible('#frontier-full')), 'with no drive left, no full-frontier note');
+    check(errors.length === 0, 'no page errors in the expansion' + (errors.length ? ': ' + errors.join(' | ') : ''));
     await ctx.close();
   }
 
@@ -360,6 +424,9 @@ const seedOnce = (json) => {
   const fleet = sim.run({ cps: 4, every: 1, hours: 40 / 60 }).state;  // about 40 colonies, automation on
   fleet.lastTick = Date.now();
   fleet.ui.tab = 'fleet';
+  const galaxy = sim.run({ cps: 4, every: 1, hours: 4 }).state;     // a million colonies, FTL IV
+  galaxy.lastTick = Date.now();
+  galaxy.ui.tab = 'expansion';
   for (const [w, h, name] of [[1280, 800, 'laptop'], [720, 900, 'pane'], [390, 844, 'phone']]) {
     const { ctx, page } = await open(browser, { viewport: { width: w, height: h }, init: seedLocal, arg: JSON.stringify(mid) });
     const wide = () => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
@@ -383,6 +450,23 @@ const seedOnce = (json) => {
     if (SHOTS) await f.page.screenshot({ path: path.join(SHOTS, name + '-fleet.png'), fullPage: true });
     check(f.errors.length === 0, name + ': no page errors on the Fleet tab' + (f.errors.length ? ': ' + f.errors.join(' | ') : ''));
     await f.ctx.close();
+
+    const x = await open(browser, { viewport: { width: w, height: h }, init: seedLocal, arg: JSON.stringify(galaxy) });
+    const xw = await x.page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    await x.page.keyboard.press('3');
+    const rw = await x.page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    check(xw <= 0 && rw <= 0, name + ' (' + w + ' px): the Expansion and Research tabs fit');
+    const tables = await x.page.evaluate(() => [...document.querySelectorAll('.scroll')].map((d) => d.scrollWidth - d.clientWidth));
+    if (SHOTS) {
+      await x.page.screenshot({ path: path.join(SHOTS, name + '-galaxy-research.png'), fullPage: true });
+      await x.page.keyboard.press('2');
+      await x.page.screenshot({ path: path.join(SHOTS, name + '-expansion.png'), fullPage: true });
+    }
+    await x.page.keyboard.press('2');
+    const inner = await x.page.evaluate(() => [...document.querySelectorAll('.scroll')].map((d) => d.scrollWidth - d.clientWidth));
+    check(inner.concat(tables).every((d) => d <= 0), name + ': no table scrolls sideways (' + inner.join(',') + ')');
+    check(x.errors.length === 0, name + ': no page errors in the expansion' + (x.errors.length ? ': ' + x.errors.join(' | ') : ''));
+    await x.ctx.close();
   }
 
   await browser.close();

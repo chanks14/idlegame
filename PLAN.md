@@ -39,11 +39,10 @@ exodus-engine/
     config.js           // timing, saving and limit constants
     format.js           // number, time, % and distance formatting
     data/resources.js   // the three resources and when each appears
-    data/constants.js   // real-world astronomy numbers (section 3)
     data/stars.js       // the real colony sites within 20 ly, nearest first (colony-ship phase)
-    data/fleet.js       // colony-ship prices, timings, colony output, the 100-colony milestone
-    data/regions.js     // galaxy frontier anchor table
-    data/tiers.js       // planet tiers + stage upgrades
+    data/fleet.js       // colony-ship prices, timings, the 100-colony milestone
+    data/galaxy.js      // the Milky Way: frontier anchor table (regions), growth rate, colony output
+    data/tiers.js       // planet tiers: worlds per system, stages and their yields
     data/sol.js         // Solar System buildings
     data/research.js    // tech tree + repeatables
     data/structures.js  // cosmic structure milestones + universe size
@@ -66,9 +65,9 @@ exodus-engine/
 
 ---
 
-## 3. Real-world numbers (`data/constants.js`)
+## 3. Real-world numbers
 
-All values are rounded from published estimates. Put a comment with the source or estimate next to each.
+All values are rounded from published estimates, with a comment giving the source or estimate next to each. They live in the data file that uses them: `data/galaxy.js` (the galaxy and its regions), `data/tiers.js` (planet tiers), `data/stars.js` (the colony sites).
 
 | Quantity | Value used | Real estimate |
 |---|---|---|
@@ -91,7 +90,7 @@ All values are rounded from published estimates. Put a comment with the source o
 | 5 | **Furnace Worlds** (Venus-like, hot super-Earths) | 0.35 | ~5e10 | |
 | 6 | **Orbital Habitats** (artificial, built from asteroid belts) | 10 | ~1.5e12 | late-game, artificial |
 
-Only Garden Worlds are colonizable at the start. Every other tier is unlocked and improved by research.
+Every tier is open from the hundredth colony, at stage I (§5, phase C): the colony fleet has already settled every kind but garden worlds. Research improves the tiers through their stages (milestone 5).
 
 ---
 
@@ -105,7 +104,7 @@ Only Garden Worlds are colonizable at the start. Every other tier is unlocked an
 
 There is no population resource. *Colonies* is the core count. A flavor-only "population" stat (colonies × an average) can appear on the Stats page.
 
-**Colony output:** each colony produces base `500 materials/s`, `150 energy/s`, `40 research/s` *(tune)* × research multipliers (set in milestone 3, `data/fleet.js`, so that 100 colonies take about an hour). Milestone 4 turns this into a yield per tier for colony-equivalents, which must shrink as counts reach 1e8 and beyond.
+**Colony output:** a colony at full yield produces `5000 materials/s`, `1500 energy/s`, `400 research/s` *(tune)* × research multipliers (`data/galaxy.js`), times its tier's stage yield. Garden worlds yield 1. Every other tier starts at stage I, 0.1, so a colony-ship colony makes 500 / 150 / 40 (set in milestone 3 so that 100 colonies take about an hour). Output is linear in colonies: about 1e15 materials/s at 70% of the Milky Way, and the costs past FTL II are tuned to it.
 
 ---
 
@@ -123,23 +122,27 @@ There is no population resource. *Colonies* is the core count. A flavor-only "po
 - Upgrades (10 technologies after FTL I): cheaper ships, faster builds, a longer queue, cheaper launches, more colony output, then automation: Autonomous Navigation launches ready ships and Standing Orders keeps the queue full, each with an on/off switch.
 - **At 100 colonies: milestone "Self-Sustaining Expansion."** The Fleet tab is removed for good, a log entry, a toast and a short text interlude mark the moment, and the Expansion engine takes over (Phase C, milestone 4).
 
-### Phase C: Expansion (idle, hours)
+### Phase C: Expansion (idle, hours) ✅ the Milky Way built in 0.4.0
 The main loop.
 
-**Frontier (range).** FTL research sets a frontier radius. The number of reachable systems comes from an **anchor table** (shared by every galaxy) with named regions (displayed as milestones), using log-log interpolation between anchors. Milky Way table *(tune)*:
+**Frontier (range).** FTL research sets a frontier radius. The number of reachable systems comes from an **anchor table** (`data/galaxy.js`, shared by every galaxy) with named regions (displayed as milestones), using log-log interpolation between anchors. The counts come from a model of the galaxy: a thin and a thick exponential disc (scale length 6,000 ly) set to the census within 20 ly, plus a bulge holding the rest of 1.5e11 systems. The Sun is 26,000 ly from the centre and the disc ends 50,000 ly from it. Milky Way table:
 
-| Radius | Region (displayed) | Reachable systems |
-|---|---|---|
-| 20 ly | Solar Neighborhood | ~80 (the 79 systems of `data/stars.js`, all held at 100 colonies) |
-| 50 ly | Local Bubble interior | ~2,000 |
-| 500 ly | Gould Belt | ~2e6 |
-| 3,000 ly | Orion Arm | ~7.5e7 |
-| 10,000 ly | Sagittarius & Perseus Arms | ~8e8 |
-| 26,000 ly | Galactic Core (bulge, very dense) | ~6e10 |
-| 52,000 ly | Far side of the Core | ~1.2e11 |
-| 76,000 ly | Far Rim (whole galaxy) | 1.5e11 |
+| Radius | Region (displayed) | Reachable systems | Reached by |
+|---|---|---|---|
+| 20 ly | the Solar Neighborhood | 79 (the systems of `data/stars.js`, all held at 100 colonies) | FTL I |
+| 50 ly | Vega, Arcturus and Capella | 1,200 | FTL II |
+| 80 ly | the Ursa Major Moving Group | 4,900 | FTL III |
+| 153 ly | the Hyades | 34,000 | FTL III |
+| 444 ly | the Pleiades | 750,000 | FTL IV |
+| 1,344 ly | the Orion Nebula | 1.6e7 | FTL V |
+| 3,000 ly | the Orion Arm | 1.2e8 | FTL VI |
+| 10,000 ly | the Sagittarius and Perseus Arms | 2.2e9 | FTL VII |
+| 20,000 ly | the Galactic Bar | 1.9e10 | FTL VIII |
+| 26,000 ly | the Galactic Core | 6.4e10 | FTL VIII |
+| 52,000 ly | the far side of the Core | 1.48e11 | FTL IX |
+| 76,000 ly | the Far Rim (whole galaxy) | 1.5e11 | FTL IX |
 
-FTL drive techs (I–VII) step through these radii. Repeatable "Drive Efficiency" research adds a percentage of radius between tiers. Energy is the main cost of FTL.
+FTL drives I–IX step through these radii: 20, 50, 153, 444, 1,344, 3,000, 10,000, 26,000 and 76,000 ly. FTL II opens at the hundredth colony. Each drive costs research, energy and materials, with energy the largest part. It is priced to become affordable when the frontier before it is about 80% full *(tune)*. Repeatable "Drive Efficiency" research (milestone 5) adds a percentage of radius between drives.
 
 **Galaxy-wave buckets.** Galaxies are grouped into **waves**, one per jump: wave 0 is the Milky Way, wave 1 is Andromeda, wave 2 is the next 3 galaxies, and so on. Each wave is one bucket: `galaxies_w`, `colonized_w,t` per tier. Individual galaxies are never tracked. Every galaxy is Milky Way–sized, so all galaxies share the anchor table below. FTL tech applies to all galaxies at once, since the seed arks carry the current technology.
 
@@ -154,8 +157,9 @@ dC_w/dt = g × C_w × (1 − C_w / Cap_w)  +  supply × C_older × (1 − C_w / 
 - Each wave grows from its own seed colonies, not from the whole empire's total. Otherwise a jump would fill the new galaxies almost instantly.
 - `supply` starts at 0. **Intergalactic Logistics** research and Ark upgrades raise it, so established galaxies speed up new ones. This is the main lever for keeping later jumps from feeling slower.
 - Within a wave, new colonies are split across unlocked tiers in proportion to each tier's free capacity (`capacity − colonized`).
-- `g` is the growth rate: base 0.0005/s *(tune)*, raised by materials-funded infrastructure repeatables (Orbital Shipyards, Autonomous Seed Factories, von Neumann Fabricators...) and by research.
-- With no frontier cap, growing from 100 to 1e11 takes about ln(1e9)/g ≈ 12 hours. In practice the frontier is the bottleneck, so research decides the pace.
+- `g` is the growth rate: base 0.001/s (6% a minute) *(tune)*, raised by materials-funded infrastructure repeatables (Orbital Shipyards, Autonomous Seed Factories, von Neumann Fabricators...) and by research (milestone 5).
+- With no frontier cap, growing from 100 to 1e11 takes about ln(1e9)/g ≈ 6 hours. In practice the frontier is the bottleneck, so research decides the pace. The pacing bot reaches 70% of the Milky Way at about 10.5 h of active play, 11.5 h checking in every 5 minutes.
+- The engine uses the closed form of the logistic per step, and production during a step uses the average colony count over it, so offline catch-up gives the same result as live play.
 
 **Terraforming = tier stages (flavor over multipliers).** Each non-Garden tier has four research stages that set its yield multiplier:
 
@@ -166,7 +170,7 @@ dC_w/dt = g × C_w × (1 − C_w / Cap_w)  +  supply × C_older × (1 − C_w / 
 | III | "Ice Worlds III: Atmospheric Seeding" | partial terraforming | 0.70 |
 | IV | "Ice Worlds IV: Second Earths" | as productive as Earth-like worlds | 1.00 |
 
-Stage I also unlocks the tier's capacity. Output is `colonized_t × yield_t`. Individual colonies are never tracked.
+Every tier is at stage I from the hundredth colony (0.4.0). Research for stages II–IV comes in milestone 5. Output is `colonized_t × yield_t`. Individual colonies are never tracked.
 
 ### Phase D: Intergalactic Jumps (expansion, no reset)
 - Each jump is a research project: **"Intergalactic Seed Ark Wave N"**. Its research cost is calibrated so it can only be paid for by research income on the order of **70% of every galaxy you currently hold, colonized**:
@@ -221,7 +225,7 @@ The player's empire grows through real structures, shown as milestones and log e
 
 Tech tree with branches, plus repeatables:
 
-- **Propulsion:** FTL I–VII (frontier radius), Intergalactic Logistics (supply); repeatable Drive Efficiency.
+- **Propulsion:** FTL I–IX (frontier radius), Intergalactic Logistics (supply); repeatable Drive Efficiency.
 - **Planetology:** tier stages I–IV for Twilight, Arid, Ice, Furnace; Orbital Habitats I–IV.
 - **Industry:** materials multipliers; unlocks for infrastructure repeatables (growth `g`).
 - **Energy:** Fusion → Antimatter → Dyson Swarms (big energy multiplier) → Stellar Lifting.
@@ -260,7 +264,11 @@ Each gives a small permanent multiplier (e.g. +1% to all production, multiplicat
 
 - **Top bar:** Materials / Energy / Research with per-second rates, total colonies, galaxies held, % of the observable universe, current cosmic structure.
 - **Tabs:** Sol → Fleet (removed at 100) → Expansion → Research → Ark → Cosmos (after the first Big Bang) → Achievements → Stats → Settings. Tabs appear as they unlock.
-- **Expansion tab:** frontier radius and region (per galaxy), reachable systems, and a table of tiers (stage, colonized/capacity, yield, output). A wave table (wave #, galaxies, % colonized, growth/s). Growth rate and time-to-capacity estimate.
+- **Expansion tab:** frontier radius and region (per galaxy), reachable systems, and a table of tiers (stage, colonized/capacity, yield, output). A wave table (wave #, galaxies, % colonized, growth/s). Growth rate and time-to-capacity estimate. Built in 0.4.0, without the wave table (milestone 6):
+  - colonies, growth per second and the share of the Milky Way settled
+  - the frontier: radius, systems in reach, room, % filled, growth per minute, time until it is nearly full, the next drive
+  - worlds by tier: stage, yield, colonies of room
+  - the regions ladder, with the drive that reaches each region
 - **Intergalactic tab** (after the first jump): next jump cost and progress, branching factor, next wave size, structure milestones reached.
 - **Log panel:** a stream of flavor text lines (new colonies by name early on, milestones, regions reached, techs finished).
 - Tooltips on every number showing how it is calculated (base × multipliers).
@@ -272,7 +280,7 @@ Each gives a small permanent multiplier (e.g. +1% to all production, multiplicat
 - 1 million to 1e18: named words: million, billion, trillion, quadrillion (e.g. "312.4 billion").
 - 1e18 and up: scientific ("4.21e21").
 - Settings: named+scientific (default), always scientific, engineering.
-- Distances: ly → kly → Mly → Gly.
+- Distances: ly → kly → Mly → Gly, with whole light-years grouped inside a galaxy ("26,000 ly", up to 99,999 ly).
 
 ## 12. Quality-of-life systems
 - **Offline progress:** on load, compute the time since the last save and simulate it. The logistic model has a closed form per segment, so use it, or step in about 1,000 chunks. Base offline cap is 12 h *(tune)*, extendable with the Ark tree. Show a "While you were away" summary.
@@ -292,7 +300,15 @@ Each milestone should be playable and committed before moving on.
 1. ✅ **Skeleton:** namespace, state, fixed-step loop, save/load and export/import, `format.js` with unit tests (a small `tools/test.js` in Node). *Done when:* a counter ticks, survives a reload, and exports/imports. Also built: cloud saves, backups, offline catch-up (12 h cap), the Mine button and M/S/1–9 keys, and `tools/smoke.js`.
 2. ✅ **Sol phase:** Mine button, Sol buildings with growing costs, buy-max, first research chain up to FTL I. *Done when:* FTL I can be reached in about 10–30 min of play. Built: 8 structures, 19 technologies, buy modes ×1/×10/Max, Max all (B key), Research tab, and the pacing bot `tools/sim.js` (FTL I at about 22 min active, 45 min checking in every 5 min).
 3. ✅ **Colony ships:** build and launch, the named-star list, log, upgrades, the 100-colony milestone that removes the panel. Built: the Fleet tab (shipyard, dock, next sites, colonies founded), 107 real sites within 20 ly, 10 fleet technologies with launch and build automation, the Self-Sustaining Expansion interlude, save version 3, and the sim played to 100 colonies (about 60 min active, 90 min checking in every 5 min).
-4. **Expansion engine:** anchor tables and interpolation, tiers, capacity, logistic growth, Expansion tab. Extend `tools/sim.js` (written in milestone 2 for the Sol phase) to the galaxy.
+4. ✅ **Expansion engine:** anchor tables and interpolation, tiers, capacity, logistic growth, Expansion tab. Extend `tools/sim.js` (written in milestone 2 for the Sol phase) to the galaxy. Built:
+   - the Milky Way's anchor table (12 real regions from a galaxy model)
+   - tier buckets seeded from the fleet's colonies, all at stage I
+   - closed-form logistic growth (exact over catch-up)
+   - FTL II–IX
+   - the Expansion tab
+   - estimates that count on growth
+   - save version 4
+   - the sim played to 70% of the Milky Way (about 10.5 h active, 11.5 h checking in every 5 min)
 5. **Research tree:** all branches, tier stages I–IV, repeatables, infrastructure repeatables, data-driven rendering.
 6. **Intergalactic Jumps:** galaxy waves, the jump cost formula, branching factor, Ark Cores and Ark tree, structure milestones, Intergalactic tab. No reset logic is needed here.
 7. **QoL:** offline progress plus summary, stats, achievements, hotkeys, settings, tooltips.

@@ -1,8 +1,9 @@
 // Exodus Engine: the colony-ship phase (PLAN.md §5, phase B).
 // After FTL I the player orders colony ships, waits for the yard to build them, and launches each one
 // to the next site in data/stars.js. The hundredth colony ends the phase: the fleet is retired and the
-// colonies grow on their own. Every number marked (tune) is set by tools/sim.js against the target of
-// about one hour from a new game to 100 colonies.
+// colonies grow on their own (data/galaxy.js). A colony makes what a stage-I world of its kind makes
+// (data/tiers.js). Every number marked (tune) is set by tools/sim.js against the target of about one
+// hour from a new game to 100 colonies.
 (function (EE) {
   'use strict';
   EE.data.fleet = {
@@ -13,7 +14,6 @@
     launchPerLy: 3e4,                            // energy to launch, per light-year of the trip (tune)
     buildSeconds: 20,                            // time in the yard for one ship (tune)
     queue: 1,                                    // ships on order at once, before research
-    colony: { materials: 500, energy: 150, research: 40 },  // what one colony makes per second (tune)
 
     interlude: [
       'One hundred colonies.',

@@ -25,6 +25,7 @@
       building: {}, resource: { materials: 1, energy: 1, research: 1 }, mine: 1, minePct: 0, autoMine: 0,
       colony: { materials: 1, energy: 1, research: 1 },
       hull: 1, build: 1, launch: 1, queue: EE.data.fleet.queue, autoLaunch: false, autoBuild: false,
+      frontier: 0, growth: 1,
     };
     for (const t of EE.data.research) {
       if (!s.techs[t.id]) continue;
@@ -38,6 +39,7 @@
         else if (e.type === 'hull' || e.type === 'build' || e.type === 'launch') m[e.type] *= e.x;
         else if (e.type === 'queue') m.queue += e.add;
         else if (e.type === 'autoLaunch' || e.type === 'autoBuild') m[e.type] = true;
+        else if (e.type === 'frontier') m.frontier = Math.max(m.frontier, e.ly);
       }
     }
     return m;
@@ -50,12 +52,54 @@
     return out;
   }
 
-  // Output of one colony per second, with multipliers.
+  // Output per second of one colony at full yield (an Earth-like world), with multipliers.
   function colonyOutput(m) {
     const out = {};
-    const base = EE.data.fleet.colony;
+    const base = EE.data.galaxy.output;
     for (const r of Object.keys(base)) out[r] = base[r] * m.colony[r] * m.resource[r];
     return out;
+  }
+
+  // ----- colonies by kind (data/tiers.js) -----
+  function tierOf(id) {
+    return EE.data.tiers.find((t) => t.id === id);
+  }
+
+  // The share of a full colony's output that a colony of this kind makes. Every kind is at its first
+  // stage until terraforming research (a later milestone).
+  function yieldOf(t) {
+    return t.stages[0].yield;
+  }
+
+  function expansionOpen(s) {
+    return !!s.flags.selfSustaining;
+  }
+
+  // Colonies of each kind: the sites the fleet founded, then (from the hundredth on) the galaxy's buckets.
+  function colonyCounts(s) {
+    const out = {};
+    for (const t of EE.data.tiers) out[t.id] = 0;
+    if (expansionOpen(s)) {
+      for (const w of s.expansion.waves) for (const id of Object.keys(out)) out[id] += w.colonies[id] || 0;
+    } else {
+      for (let i = 0; i < s.fleet.founded; i++) out[EE.data.stars[i].type] += 1;
+    }
+    return out;
+  }
+
+  function colonyTotal(s) {
+    const n = colonyCounts(s);
+    let total = 0;
+    for (const id of Object.keys(n)) total += n[id];
+    return total;
+  }
+
+  // Colonies weighted by yield: how many full colonies' output they make together.
+  function colonyEquivalents(s) {
+    const n = colonyCounts(s);
+    let total = 0;
+    for (const t of EE.data.tiers) total += n[t.id] * yieldOf(t);
+    return total;
   }
 
   // Everything produced per second, and what one press of Mine yields.
@@ -68,9 +112,10 @@
       const each = unitOutput(def, m);
       for (const r of Object.keys(each)) prod[r] += n * each[r];
     }
-    if (s.fleet.founded) {
+    const ce = colonyEquivalents(s);
+    if (ce > 0) {
       const each = colonyOutput(m);
-      for (const r of Object.keys(each)) prod[r] += s.fleet.founded * each[r];
+      for (const r of Object.keys(each)) prod[r] += ce * each[r];
     }
     const press = EE.data.sol.mine.materials * m.mine * m.resource.materials + m.minePct * prod.materials;
     const auto = m.autoMine * press;
@@ -82,21 +127,32 @@
     return rates(s).prod;
   }
 
+  // Production is linear in the colonies, so over a step in which they grow it averages the rates
+  // before and after by how the growth was spread over the step (exact for one galaxy).
   function tick(s, dt) {
     const r = rates(s);
+    const grown = expansionTick(s, dt, r.mods);
+    let prod = r.prod;
+    if (grown && grown.to > grown.from) {
+      const after = rates(s).prod;
+      const w = Math.min(1, Math.max(0, grown.area / ((grown.to - grown.from) * dt)));
+      prod = {};
+      for (const id of EE.data.resourceIds) prod[id] = r.prod[id] + (after[id] - r.prod[id]) * w;
+    }
     for (const id of EE.data.resourceIds) {
-      const gain = r.prod[id] * dt;
+      const gain = prod[id] * dt;
       s.resources[id] += gain;
       s.lifetime[id] += gain;
     }
     s.time.cycle += dt;
     s.time.total += dt;
     fleetTick(s, dt, r.mods);
+    if (grown) logGrowth(s, grown.from, grown.to);
   }
 
   // Simulates `seconds` in at most `maxSteps` equal steps. Production only changes when the
-  // player buys something or a colony is founded, so long steps are close; later phases use
-  // closed forms.
+  // player buys something or a colony is founded, and the colonies' growth has a closed form,
+  // so long steps are close.
   function advance(s, seconds, maxSteps) {
     if (!(seconds > 0)) return 0;
     const cap = maxSteps || C.MAX_CATCHUP_STEPS;
@@ -243,7 +299,7 @@
 
   // ----- research -----
   function techAvailable(s, t) {
-    return !s.techs[t.id] && (t.needs || []).every((n) => s.techs[n]);
+    return !s.techs[t.id] && (t.needs || []).every((n) => s.techs[n]) && (!t.needsFlag || !!s.flags[t.needsFlag]);
   }
 
   function canResearch(s, id) {
@@ -254,6 +310,7 @@
   function research(s, id, now) {
     if (!canResearch(s, id)) return false;
     const t = tech(id);
+    const reach = mods(s).frontier;
     pay(s, t.cost);
     s.techs[id] = true;
     for (const e of t.effects) {
@@ -262,6 +319,8 @@
       if (e.id === 'ftl1' && !s.stats.ftl1At) s.stats.ftl1At = Math.max(s.time.cycle, 1e-9);
     }
     EE.state.log(s, t.log || 'Research complete: ' + t.name + '.', now);
+    const further = mods(s).frontier;
+    if (reach > 0 && further > reach) logFrontier(s, reach, further, now);
     return true;
   }
 
@@ -323,10 +382,6 @@
     return fleetOpen(s) && s.fleet.ready > 0 && canPay(s.resources, launchCost(s, m));
   }
 
-  function tierOf(id) {
-    return EE.data.tiers.find((t) => t.id === id);
-  }
-
   // Launches a ready ship and founds the colony. Returns the site, or null.
   function launch(s, now, m) {
     const mm = m || mods(s);
@@ -343,6 +398,7 @@
       s.flags.selfSustaining = true;
       s.stats.colony100At = Math.max(s.time.cycle, 1e-9);
       s.fleet.progress = 0;
+      s.expansion.waves = [EE.state.firstWave(s.fleet.founded)];
       EE.state.log(s, EE.data.fleet.milestoneLog, now);
     }
     return site;
@@ -367,6 +423,220 @@
       f.queue -= 1;
       f.ready += 1;
       s.stats.shipsBuilt += 1;
+    }
+  }
+
+
+  // ----- the expansion (data/galaxy.js) -----
+  // From the hundredth colony on, colonies are buckets per kind of world in each wave of galaxies (one
+  // wave, the Milky Way, until intergalactic travel). A bucket's room is the star systems within the
+  // frontier times its worlds per system; the colonies of a wave grow logistically toward the wave's
+  // room, and new colonies go to each kind in proportion to its free room.
+
+  // The frontier radius in light-years, set by the best FTL drive researched.
+  function frontier(s, m) {
+    return (m || mods(s)).frontier;
+  }
+
+  // Star systems within `ly` of Sol: log-log interpolation in the anchor table.
+  function systemsWithin(ly) {
+    const R = EE.data.galaxy.regions;
+    if (!(ly > 0)) return 0;
+    if (ly <= R[0].ly) return R[0].systems * Math.pow(ly / R[0].ly, 3);  // a sphere at the local density
+    for (let i = 1; i < R.length; i++) {
+      const a = R[i - 1];
+      const b = R[i];
+      if (ly >= b.ly) continue;
+      const f = Math.log(ly / a.ly) / Math.log(b.ly / a.ly);
+      return a.systems * Math.pow(b.systems / a.systems, f);
+    }
+    return EE.data.galaxy.systems;
+  }
+
+  // Index of the furthest region within `ly` of Sol (-1 for none).
+  function regionIndex(ly) {
+    const R = EE.data.galaxy.regions;
+    let i = -1;
+    while (i + 1 < R.length && R[i + 1].ly <= ly) i++;
+    return i;
+  }
+
+  function growthRate(s, m) {
+    return EE.data.galaxy.growth * (m || mods(s)).growth;
+  }
+
+  // Room for colonies of each kind, over all waves, within the frontier.
+  function room(s, m) {
+    const sys = systemsWithin(frontier(s, m));
+    let galaxies = 0;
+    for (const w of s.expansion.waves) galaxies += w.galaxies;
+    const out = {};
+    for (const t of EE.data.tiers) out[t.id] = galaxies * sys * t.perSystem;
+    return out;
+  }
+
+  // Room for colonies in every galaxy held, frontier or not: what "settled" is measured against.
+  function galaxyRoom(s) {
+    let galaxies = 0;
+    for (const w of s.expansion.waves) galaxies += w.galaxies;
+    let per = 0;
+    for (const t of EE.data.tiers) per += t.perSystem;
+    return galaxies * EE.data.galaxy.systems * per;
+  }
+
+  // One wave's colonies, free room and how far they can grow (colonies plus free room).
+  function waveState(w, systems) {
+    let n = 0;
+    let free = 0;
+    const freeBy = {};
+    for (const t of EE.data.tiers) {
+      const c = w.colonies[t.id] || 0;
+      const f = Math.max(0, w.galaxies * systems * t.perSystem - c);
+      n += c;
+      free += f;
+      freeBy[t.id] = f;
+    }
+    return { n, free, freeBy, reach: n + free };
+  }
+
+  // Grows every wave for dt seconds (closed-form logistic). Returns the colonies before and after,
+  // and area: the integral over the step of colonies above their starting count.
+  function expansionTick(s, dt, m) {
+    if (!expansionOpen(s) || !(dt > 0)) return null;
+    const g = growthRate(s, m);
+    const sys = systemsWithin(frontier(s, m));
+    const out = { from: 0, to: 0, area: 0 };
+    for (const w of s.expansion.waves) {
+      const ws = waveState(w, sys);
+      out.from += ws.n;
+      let gain = 0;
+      if (ws.n > 0 && ws.free > 0 && g > 0) {
+        const k = Math.expm1(g * dt);
+        gain = Math.min(ws.free, (ws.n * k * ws.free) / (ws.reach + ws.n * k));
+        const area = (ws.reach / g) * Math.log1p((ws.n * k) / ws.reach) - ws.n * dt;
+        out.area += Math.min(gain * dt, Math.max(0, area));
+        for (const t of EE.data.tiers) {
+          if (ws.freeBy[t.id] > 0) w.colonies[t.id] = (w.colonies[t.id] || 0) + (gain * ws.freeBy[t.id]) / ws.free;
+        }
+      }
+      out.to += ws.n + gain;
+    }
+    return out;
+  }
+
+  // New colonies per second right now.
+  function colonyGrowth(s, m) {
+    if (!expansionOpen(s)) return 0;
+    const g = growthRate(s, m);
+    const sys = systemsWithin(frontier(s, m));
+    let rate = 0;
+    for (const w of s.expansion.waves) {
+      const ws = waveState(w, sys);
+      if (ws.reach > 0) rate += (g * ws.n * ws.free) / ws.reach;
+    }
+    return rate;
+  }
+
+  // Colonies now and the most the frontier holds, over all waves.
+  function frontierTotals(s, m) {
+    const sys = systemsWithin(frontier(s, m));
+    let n = 0;
+    let reach = 0;
+    for (const w of s.expansion.waves) {
+      const ws = waveState(w, sys);
+      n += ws.n;
+      reach += ws.reach;
+    }
+    return { n, reach };
+  }
+
+  // Colonies, the most the frontier holds, and the seconds until they reach `share` of it (0 if they
+  // already have, Infinity if they cannot grow).
+  function frontierFill(s, m, share) {
+    const { n, reach } = frontierTotals(s, m);
+    const target = (share || 0.99) * reach;
+    const g = growthRate(s, m);
+    let seconds = 0;
+    if (n < target) seconds = n > 0 && g > 0 && target < reach ? Math.log((target / (reach - target)) / (n / (reach - n))) / g : Infinity;
+    return { colonies: n, reach, seconds };
+  }
+
+  // How production will rise as the colonies grow toward the frontier: colonies now, the most the
+  // frontier holds, g, and production per extra colony. null when there is no growth to count on.
+  // `r` is rates(s).
+  function growthModel(s, r) {
+    if (!expansionOpen(s)) return null;
+    const g = growthRate(s, r.mods);
+    const { n, reach } = frontierTotals(s, r.mods);
+    if (!(reach > n) || !(n > 0) || !(g > 0)) return null;
+    // Production per extra colony: the rates with a few more colonies, spread the way growth spreads them.
+    const sys = systemsWithin(frontier(s, r.mods));
+    const saved = s.expansion.waves.map((w) => Object.assign({}, w.colonies));
+    const d = Math.max(1, n * 1e-6);  // production is linear in the colonies, so any step size will do
+    const free = reach - n;
+    for (const w of s.expansion.waves) {
+      const ws = waveState(w, sys);
+      for (const id of Object.keys(ws.freeBy)) w.colonies[id] = (w.colonies[id] || 0) + (d * ws.freeBy[id]) / free;
+    }
+    let more;
+    try {
+      more = rates(s).prod;
+    } finally {
+      s.expansion.waves.forEach((w, i) => { w.colonies = saved[i]; });
+    }
+    const slope = {};
+    for (const id of Object.keys(more)) slope[id] = (more[id] - r.prod[id]) / d;
+    return { n, reach, g, slope };
+  }
+
+  // Seconds until `cost` is affordable while the colonies keep growing toward the frontier.
+  // `r` is rates(s); pass growthModel(s, r) as `model` to reuse it across several costs.
+  function etaGrowing(s, cost, r, model) {
+    const flat = eta(s.resources, cost, r.prod);
+    const gm = model === undefined ? growthModel(s, r) : model;
+    if (!(flat > 0) || !gm) return flat;
+    const above = (t) => (gm.reach / gm.g) * Math.log1p((gm.n * Math.expm1(gm.g * t)) / gm.reach) - gm.n * t;
+    const enough = (t) => {
+      const a = above(t);
+      return Object.keys(cost).every((id) => (s.resources[id] || 0) + r.prod[id] * t + gm.slope[id] * a >= cost[id] * (1 - 1e-9));
+    };
+    let hi = Number.isFinite(flat) ? flat : 3600;
+    for (let i = 0; i < 60 && !enough(hi); i++) hi *= 2;
+    if (!enough(hi)) return Infinity;
+    let lo = 0;
+    for (let i = 0; i < 50 && hi - lo > 0.05; i++) {
+      const mid = (lo + hi) / 2;
+      if (enough(mid)) hi = mid;
+      else lo = mid;
+    }
+    return hi;
+  }
+
+  function regionLine(ly) {
+    const R = EE.data.galaxy.regions;
+    return R[regionIndex(ly)];
+  }
+
+  // Log line when research moves the frontier: the furthest region reached, the ones passed on the way.
+  function logFrontier(s, from, to, now) {
+    const R = EE.data.galaxy.regions;
+    const passed = R.filter((x) => x.ly > from && x.ly <= to);
+    if (!passed.length) return;
+    const last = passed[passed.length - 1];
+    const past = passed.slice(0, -1).map((x) => x.name);
+    EE.state.log(s, 'The frontier reaches ' + last.name + ', ' + EE.format.distance(last.ly) + ' from Sol' +
+      (past.length ? ', past ' + past.join(' and ') : '') + ': ' + EE.format.short(systemsWithin(to)) + ' star systems in reach.', now);
+  }
+
+  // Log lines as the colonies pass each power of ten from a thousand, and each share of the galaxy.
+  function logGrowth(s, from, to, now) {
+    if (!(to > from)) return;
+    for (let n = 1000; n <= to; n *= 10) {
+      if (from < n) EE.state.log(s, EE.format.short(n) + ' colonies.', now);
+    }
+    const all = galaxyRoom(s);
+    for (const mark of EE.data.galaxy.shares) {
+      if (from < mark.at * all && to >= mark.at * all) EE.state.log(s, mark.log, now);
     }
   }
 
@@ -407,5 +677,23 @@
     canLaunch,
     launch,
     tierOf,
+    yieldOf,
+    expansionOpen,
+    colonyCounts,
+    colonyTotal,
+    colonyEquivalents,
+    frontier,
+    systemsWithin,
+    regionIndex,
+    regionLine,
+    growthRate,
+    room,
+    galaxyRoom,
+    expansionTick,
+    colonyGrowth,
+    frontierTotals,
+    frontierFill,
+    growthModel,
+    etaGrowing,
   };
 })(globalThis.EE);

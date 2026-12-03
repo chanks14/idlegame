@@ -3,7 +3,7 @@
 (function (EE) {
   'use strict';
 
-  const VERSION = 3;
+  const VERSION = 4;
   const BUY_MODES = ['1', '10', 'max'];
 
   function create(now) {
@@ -22,6 +22,9 @@
       // Colony ships (data/fleet.js): colonies founded, ships on order in the yard (the first is being
       // built, `progress` seconds in), ships built and waiting to launch, and the automation switches.
       fleet: { founded: 0, queue: 0, ready: 0, progress: 0, autoLaunch: true, autoBuild: true },
+      // The expansion (data/galaxy.js), from the hundredth colony on: waves of galaxies, each with its
+      // colonies of every kind of world (fractional bucket totals). Empty before then.
+      expansion: { waves: [] },
       flags: { ftl1: false, selfSustaining: false },
       stats: {
         mined: 0, minePresses: 0, offlineSeconds: 0, built: 0, ftl1At: 0,
@@ -42,7 +45,31 @@
       return s;
     },
     2: (s) => s,  // 0.3.0: colony ships; the new fields start at their defaults
+    3: (s) => s,  // 0.4.0: the expansion; normalize() seeds the Milky Way from the fleet's colonies
   };
+
+  // The Milky Way as the colony fleet leaves it: one colony per site founded, by kind of world.
+  function firstWave(founded) {
+    const colonies = {};
+    for (const t of EE.data.tiers) colonies[t.id] = 0;
+    for (let i = 0; i < founded; i++) colonies[EE.data.stars[i].type] += 1;
+    return { galaxies: 1, colonies };
+  }
+
+  // Keeps waves with a whole number of galaxies and a finite, non-negative count for every kind.
+  function cleanWaves(list) {
+    const out = [];
+    for (const w of Array.isArray(list) ? list : []) {
+      if (!isObj(w) || !Number.isInteger(w.galaxies) || w.galaxies < 1 || !isObj(w.colonies)) continue;
+      const colonies = {};
+      for (const t of EE.data.tiers) {
+        const n = w.colonies[t.id];
+        colonies[t.id] = typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : 0;
+      }
+      out.push({ galaxies: w.galaxies, colonies });
+    }
+    return out;
+  }
 
   function isObj(v) {
     return v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -108,6 +135,8 @@
     f.progress = f.queue ? Math.max(0, f.progress) : 0;
     out.flags.selfSustaining = f.founded >= goal;
     if (f.founded) out.flags.ftl1 = true;
+    out.expansion.waves = out.flags.selfSustaining ? cleanWaves(out.expansion.waves) : [];
+    if (out.flags.selfSustaining && !out.expansion.waves.length) out.expansion.waves = [firstWave(f.founded)];
     out.log = out.log
       .filter((e) => isObj(e) && typeof e.id === 'number' && typeof e.t === 'number' && typeof e.msg === 'string')
       .slice(-EE.config.LOG_LIMIT)
@@ -121,5 +150,5 @@
     if (s.log.length > EE.config.LOG_LIMIT) s.log.splice(0, s.log.length - EE.config.LOG_LIMIT);
   }
 
-  EE.state = { VERSION, BUY_MODES, create, normalize, log, migrations };
+  EE.state = { VERSION, BUY_MODES, create, normalize, log, migrations, firstWave };
 })(globalThis.EE);

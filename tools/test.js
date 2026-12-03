@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 
 const JS = path.join(__dirname, '..', 'js');
-for (const f of ['namespace', 'config', 'data/resources', 'data/sol', 'data/research', 'data/tiers', 'data/stars', 'data/fleet',
+for (const f of ['namespace', 'config', 'data/resources', 'data/sol', 'data/research', 'data/tiers', 'data/stars', 'data/fleet', 'data/galaxy',
   'format', 'state', 'engine', 'save']) {
   require(path.join(JS, f + '.js'));
 }
@@ -93,7 +93,10 @@ test('format: counts, rates, percentages, times, distances', () => {
   assert.equal(F.ago(1000, 1500), 'just now');
   assert.equal(F.ago(0, 65000), '1m 5s ago');
   assert.equal(F.distance(4.37), '4.37 ly');         // Alpha Centauri
-  assert.equal(F.distance(26000), '26 kly');         // Sun to the galactic center
+  assert.equal(F.distance(26000), '26,000 ly');      // Sun to the galactic center
+  assert.equal(F.distance(1344), '1,344 ly');        // the Orion Nebula
+  assert.equal(F.distance(999.9), '1,000 ly');
+  assert.equal(F.distance(160000), '160 kly');       // the Large Magellanic Cloud
   assert.equal(F.distance(2.537e6), '2.54 Mly');     // Andromeda
   assert.equal(F.distance(999.9e3), '1 Mly');
   assert.equal(F.distance(9.3e10), '93 Gly');        // observable universe, diameter
@@ -171,14 +174,21 @@ test('data: every reference points at something that exists', () => {
     for (const r of Object.keys(b.cost).concat(Object.keys(b.makes))) assert.ok(resources.has(r), b.id + ': ' + r);
     assert.ok(b.name && b.plural && b.where && b.about, b.id + ' has its texts');
   }
+  const flags = Object.keys(EE.state.create(0).flags);
+  const R = EE.data.galaxy.regions;
   for (const t of techs.values()) {
     for (const n of t.needs || []) assert.ok(techs.has(n), t.id + ' needs ' + n);
+    assert.ok(!t.needsFlag || flags.includes(t.needsFlag), t.id + ' needs the flag ' + t.needsFlag);
     for (const r of Object.keys(t.cost)) assert.ok(resources.has(r), t.id + ': ' + r);
     for (const e of t.effects) {
-      const known = ['unlock', 'mult', 'mine', 'minePct', 'autoMine', 'flag', 'colony', 'hull', 'build', 'launch', 'queue', 'autoLaunch', 'autoBuild'];
+      const known = ['unlock', 'mult', 'mine', 'minePct', 'autoMine', 'flag', 'colony', 'hull', 'build', 'launch', 'queue', 'autoLaunch',
+        'autoBuild', 'frontier'];
       assert.ok(known.includes(e.type), t.id + ': ' + e.type);
       if (e.building) assert.ok(buildings.has(e.building), t.id + ' names ' + e.building);
       if (e.resource) assert.ok(resources.has(e.resource), t.id + ' names ' + e.resource);
+      if (e.type === 'flag') assert.ok(flags.includes(e.id), t.id + ' sets the flag ' + e.id);
+      // Each drive reaches a region of the anchor table, so the log can name it.
+      if (e.type === 'frontier') assert.ok(R.some((x) => x.ly === e.ly), t.id + ' reaches ' + e.ly + ' ly, a region');
     }
   }
   // Every technology can be reached, and anything that costs energy comes after Orbital Solar Power.
@@ -197,9 +207,18 @@ test('data: every reference points at something that exists', () => {
   }
   assert.ok(before('ftl1').has('exotic_matter'));
   for (const t of techs.values()) {
-    const fleetEffect = t.effects.some((e) => !['unlock', 'mult', 'mine', 'minePct', 'autoMine', 'flag'].includes(e.type));
+    const fleetEffect = t.effects.some((e) => !['unlock', 'mult', 'mine', 'minePct', 'autoMine', 'flag', 'frontier'].includes(e.type));
     if (fleetEffect) assert.ok(before(t.id).has('ftl1'), t.id + ' changes colony ships, so it comes after FTL I');
   }
+  // The drives: each reaches further than every drive it needs, and the last reaches the whole galaxy.
+  const reach = (t) => Math.max(0, ...t.effects.filter((e) => e.type === 'frontier').map((e) => e.ly));
+  const drives = [...techs.values()].filter((t) => reach(t) > 0);
+  for (const t of drives) {
+    for (const n of before(t.id)) assert.ok(reach(techs.get(n)) < reach(t), t.id + ' reaches further than ' + n);
+    assert.ok(t.id === 'ftl1' || before(t.id).has('ftl1'), t.id + ' comes after FTL I');
+  }
+  assert.equal(reach(techs.get('ftl1')), EE.data.fleet.reach, 'FTL I reaches the colony sites');
+  assert.equal(Math.max(...drives.map(reach)), R[R.length - 1].ly, 'the last drive reaches the far rim');
 
   // Colony sites: enough for the goal, nearest first, all within FTL I's reach, each with a real tier.
   const tiers = new Set(EE.data.tiers.map((t) => t.id));
@@ -215,7 +234,26 @@ test('data: every reference points at something that exists', () => {
     if (i) assert.ok(x.ly >= sites[i - 1].ly, x.name + ' comes after ' + sites[i - 1].name);
   });
   assert.equal(sites[0].name, 'Proxima Centauri b');
-  for (const r of Object.keys(FL.hull).concat(Object.keys(FL.colony))) assert.ok(resources.has(r), 'fleet: ' + r);
+  for (const r of Object.keys(FL.hull).concat(Object.keys(EE.data.galaxy.output))) assert.ok(resources.has(r), 'fleet and colonies: ' + r);
+
+  // World kinds: stages yield more as they go, ending at a full colony's output.
+  for (const t of EE.data.tiers) {
+    assert.ok(t.perSystem > 0 && t.name && t.one && t.about, t.id + ' has its room and texts');
+    assert.ok(t.stages.length >= 1 && t.stages.every((x) => x.name), t.id + ' has named stages');
+    t.stages.forEach((x, i) => assert.ok(x.yield > (i ? t.stages[i - 1].yield : 0) && x.yield <= 1, t.id + ' stage ' + i));
+    assert.equal(t.stages[t.stages.length - 1].yield, 1, t.id + ' ends at full yield');
+  }
+
+  // The galaxy: the anchor table starts at the colony sites' reach and ends with every star system.
+  const G = EE.data.galaxy;
+  assert.deepEqual([R[0].ly, R[0].systems], [FL.reach, 79], 'the census of data/stars.js');
+  assert.equal(R[R.length - 1].systems, G.systems);
+  R.forEach((x, i) => {
+    assert.ok(x.name && x.about, x.ly + ' ly has its texts');
+    if (i) assert.ok(x.ly > R[i - 1].ly && x.systems > R[i - 1].systems, x.name + ' is further and holds more');
+  });
+  assert.equal(new Set(R.map((x) => x.name)).size, R.length, 'region names are unique');
+  G.shares.forEach((x, i) => assert.ok(x.at > (i ? G.shares[i - 1].at : 0) && x.at < 1 && x.log, 'share ' + x.at));
 });
 
 test('engine: costs grow per purchase, and Max buys exactly what is affordable', () => {
@@ -366,10 +404,14 @@ test('engine: colony ships are ordered, built, launched and found colonies', () 
   assert.equal(s.log[s.log.length - 1].t, 7);
   const now = E.production(s);
   const each = E.colonyOutput(E.mods(s));
-  assert.equal(each.research, FL.colony.research * 2, 'Quantum Computing doubles colony research too');
-  for (const r of ['energy', 'research']) assert.ok(Math.abs(now[r] - sol[r] - each[r]) < 1e-6, 'one colony adds its output: ' + r);
+  const G = EE.data.galaxy;
+  assert.equal(each.research, G.output.research * 2, 'Quantum Computing doubles colony research too');
+  const y = E.yieldOf(E.tierOf(site.type));
+  assert.equal(y, 0.1, 'a twilight world starts at stage I');
+  assert.equal(E.colonyEquivalents(s), y);
+  for (const r of ['energy', 'research']) assert.ok(Math.abs(now[r] - sol[r] - each[r] * y) < 1e-6, 'one colony adds its output: ' + r);
   // Plasma Cutting pays 5% of materials income per press and Autonomous Mining presses 5 times a second.
-  assert.ok(Math.abs(now.materials - sol.materials - each.materials * 1.25) < 1e-6, 'colony materials feed the Mine');
+  assert.ok(Math.abs(now.materials - sol.materials - each.materials * y * 1.25) < 1e-6, 'colony materials feed the Mine');
   assert.equal(E.nextSite(s).name, EE.data.stars[1].name);
   assert.equal(E.launch(s), null, 'no ship left to launch');
 });
@@ -384,7 +426,7 @@ test('engine: colony-ship research and automation', () => {
   assert.equal(E.buildTime(s, m), FL.buildSeconds * 0.5);
   assert.equal(m.queue, FL.queue + 4);
   assert.equal(E.launchCost(s, m).energy, FL.launchPerLy * EE.data.stars[0].ly * 0.5);
-  assert.equal(E.colonyOutput(m).materials, FL.colony.materials * 2);
+  assert.equal(E.colonyOutput(m).materials, EE.data.galaxy.output.materials * 2);
   for (let i = 0; i < 5; i++) assert.equal(E.orderShip(s), true);
   assert.equal(E.orderBlock(s, m), 'full');
 
@@ -414,8 +456,11 @@ test('engine: colony-ship research and automation', () => {
   assert.equal(a.log[a.log.length - 1].msg, FL.milestoneLog);
   assert.equal(E.fleetOpen(a), false, 'the fleet stands down');
   assert.equal(E.orderShip(a), false);
+  assert.equal(E.expansionOpen(a), true, 'the expansion takes over');
+  assert.equal(a.expansion.waves.length, 1);
+  assert.ok(E.colonyTotal(a) >= FL.goal);
   const after = E.production(a).research;
-  assert.ok(after >= FL.goal * FL.colony.research, 'the colonies keep producing');
+  assert.ok(after >= E.colonyEquivalents(a) * E.colonyOutput(E.mods(a)).research * (1 - 1e-9), 'the colonies keep producing');
 });
 
 test('engine: the yard never builds more ships than colonies remain', () => {
@@ -451,6 +496,190 @@ test('engine: Max all spends greedily and never overspends', () => {
     assert.equal(E.canPay(s.resources, E.costOf(def, s.buildings[def.id] || 0, 1)), false, def.id + ' is still affordable');
   }
   assert.equal(E.buyAll(s, 0), 0);
+});
+
+// A game at the hundredth colony: the Milky Way seeded from the fleet's colonies (as a v3 save loads).
+function atHundred() {
+  const s = atFtl1();
+  s.fleet.founded = EE.data.fleet.goal;
+  return EE.state.normalize(JSON.parse(JSON.stringify(s)), 0);
+}
+
+test('engine: star systems within the frontier come from the anchor table', () => {
+  const E = EE.engine;
+  const R = EE.data.galaxy.regions;
+  assert.equal(E.systemsWithin(0), 0);
+  assert.equal(E.systemsWithin(NaN), 0);
+  assert.equal(E.systemsWithin(20), 79);
+  assert.ok(Math.abs(E.systemsWithin(10) - 79 / 8) < 1e-9, 'a sphere at the local density inside 20 ly');
+  for (const x of R) assert.ok(Math.abs(E.systemsWithin(x.ly) / x.systems - 1) < 1e-12, x.name);
+  assert.equal(E.systemsWithin(1e6), EE.data.galaxy.systems, 'nothing past the far rim');
+  // Log-log between anchors: halfway in log distance holds the geometric mean.
+  const mid = Math.sqrt(R[4].ly * R[5].ly);
+  assert.ok(Math.abs(E.systemsWithin(mid) / Math.sqrt(R[4].systems * R[5].systems) - 1) < 1e-9);
+  let prev = 0;
+  for (let ly = 1; ly < R[R.length - 1].ly; ly *= 1.07) {
+    const n = E.systemsWithin(ly);
+    assert.ok(n > prev, 'more systems further out: ' + ly);
+    prev = n;
+  }
+  assert.equal(E.regionIndex(19.9), -1);
+  assert.equal(E.regionIndex(20), 0);
+  assert.equal(E.regionIndex(1000), 4);
+  assert.equal(E.regionLine(26000).name, 'the Galactic Core');
+});
+
+test('engine: the hundredth colony seeds the Milky Way, and its room is the frontier', () => {
+  const E = EE.engine;
+  const s = atHundred();
+  assert.equal(E.expansionOpen(s), true);
+  assert.equal(E.fleetOpen(s), false);
+  assert.equal(E.colonyTotal(s), EE.data.fleet.goal);
+  const kinds = {};
+  for (const x of EE.data.stars.slice(0, EE.data.fleet.goal)) kinds[x.type] = (kinds[x.type] || 0) + 1;
+  for (const t of EE.data.tiers) assert.equal(E.colonyCounts(s)[t.id], kinds[t.id] || 0, t.id);
+  const m = E.mods(s);
+  assert.equal(E.frontier(s, m), 20);
+  const room = E.room(s, m);
+  for (const t of EE.data.tiers) assert.ok(Math.abs(room[t.id] - 79 * t.perSystem) < 1e-9, t.id);
+  const per = EE.data.tiers.reduce((n, t) => n + t.perSystem, 0);
+  assert.equal(E.galaxyRoom(s), EE.data.galaxy.systems * per);
+  // Production: every colony at its stage's yield.
+  const sol = EE.state.normalize(JSON.parse(JSON.stringify(atFtl1())), 0);
+  const ce = E.colonyEquivalents(s);
+  assert.ok(Math.abs(ce - EE.data.tiers.reduce((n, t) => n + (kinds[t.id] || 0) * E.yieldOf(t), 0)) < 1e-9);
+  assert.ok(Math.abs(E.production(s).research - E.production(sol).research - ce * E.colonyOutput(m).research) < 1e-6);
+  // Growth starts at g per second, slowed by the share already settled.
+  const { n, reach } = E.frontierTotals(s, m);
+  assert.equal(n, 100);
+  assert.ok(Math.abs(E.colonyGrowth(s, m) - EE.data.galaxy.growth * n * (reach - n) / reach) < 1e-12);
+});
+
+test('engine: colonies grow logistically to the frontier, the same in one step or many', () => {
+  const E = EE.engine;
+  const a = atHundred();
+  const b = JSON.parse(JSON.stringify(a));
+  E.tick(a, 1800);
+  for (let i = 0; i < 36000; i++) E.tick(b, 0.05);
+  const rel = (x, y) => Math.abs(x - y) / Math.max(Math.abs(y), 1e-9);
+  assert.ok(rel(E.colonyTotal(a), E.colonyTotal(b)) < 1e-9, E.colonyTotal(a) + ' vs ' + E.colonyTotal(b));
+  for (const r of EE.data.resourceIds) {
+    assert.ok(rel(a.resources[r], b.resources[r]) < 1e-6, r + ': ' + a.resources[r] + ' vs ' + b.resources[r]);
+    assert.ok(rel(a.lifetime[r], b.lifetime[r]) < 1e-6, 'lifetime ' + r);
+  }
+  // The closed form: n(t) = reach / (1 + (reach / n0 - 1) e^(-g t)).
+  const m = E.mods(a);
+  const { reach } = E.frontierTotals(a, m);
+  const want = reach / (1 + (reach / 100 - 1) * Math.exp(-EE.data.galaxy.growth * 1800));
+  assert.ok(rel(E.colonyTotal(a), want) < 1e-9);
+  // It never passes the room, and each kind fills its own.
+  E.advance(a, 12 * 3600, 100);
+  const room = E.room(a, m);
+  for (const t of EE.data.tiers) {
+    const c = E.colonyCounts(a)[t.id];
+    assert.ok(c <= room[t.id] * (1 + 1e-9) && c >= room[t.id] * 0.999, t.id + ': ' + c + ' of ' + room[t.id]);
+  }
+  assert.equal(E.colonyGrowth(a, m) < 1e-6 * reach, true, 'a full frontier hardly grows');
+  const fill = E.frontierFill(a, m, 0.99);
+  assert.equal(fill.seconds, 0);
+});
+
+test('engine: FTL drives move the frontier after the hundredth colony', () => {
+  const E = EE.engine;
+  const early = atFtl1();
+  const ftl2 = E.tech('ftl2');
+  assert.equal(E.techAvailable(early, ftl2), false, 'FTL II waits for Self-Sustaining Expansion');
+  const s = atHundred();
+  for (const r of EE.data.resourceIds) s.resources[r] = 1e30;
+  assert.equal(E.techAvailable(s, ftl2), true);
+  const before = E.colonyGrowth(s);
+  assert.equal(E.research(s, 'ftl2', 9), true);
+  assert.equal(E.frontier(s), 50);
+  assert.equal(s.log[s.log.length - 1].msg, 'The frontier reaches Vega, Arcturus and Capella, 50 ly from Sol: 1,200 star systems in reach.');
+  assert.ok(E.colonyGrowth(s) > before, 'more room, faster growth');
+  for (const id of ['ftl3', 'ftl4', 'ftl5', 'ftl6', 'ftl7', 'ftl8']) assert.equal(E.research(s, id, 0), true, id);
+  assert.equal(s.log[s.log.length - 1].msg,
+    'The frontier reaches the Galactic Core, 26,000 ly from Sol, past the Galactic Bar: 64 billion star systems in reach.');
+  E.research(s, 'ftl9', 0);
+  assert.equal(E.systemsWithin(E.frontier(s)), EE.data.galaxy.systems);
+  const room = E.room(s);
+  const all = Object.values(room).reduce((x, y) => x + y, 0);
+  assert.ok(Math.abs(all / E.galaxyRoom(s) - 1) < 1e-12, 'the frontier holds the whole galaxy');
+});
+
+test('engine: growth milestones are logged once', () => {
+  const E = EE.engine;
+  const s = atHundred();
+  s.techs.ftl2 = true;                       // room for about 14,000 colonies within 50 ly
+  const seq = s.logSeq;
+  E.advance(s, 3 * 3600, 400);
+  const lines = s.log.slice(-(s.logSeq - seq)).map((e) => e.msg);
+  assert.deepEqual(lines.filter((x) => /colonies\.$/.test(x)), ['1,000 colonies.', '10,000 colonies.']);
+  const t = atHundred();
+  for (const r of EE.data.resourceIds) t.resources[r] = 1e30;
+  for (const id of ['ftl2', 'ftl3', 'ftl4', 'ftl5', 'ftl6', 'ftl7', 'ftl8', 'ftl9']) assert.ok(E.research(t, id, 0), id);
+  t.expansion.waves[0].colonies.habitat = 0.0099 * E.galaxyRoom(t);
+  const at = t.logSeq;
+  E.advance(t, 600, 20);
+  const msgs = t.log.slice(-(t.logSeq - at)).map((e) => e.msg);
+  assert.equal(msgs.filter((x) => x === EE.data.galaxy.shares[0].log).length, 1, 'one percent, once');
+});
+
+test('engine: affordability counts on the colonies still to come', () => {
+  const E = EE.engine;
+  const s = atHundred();
+  for (const r of EE.data.resourceIds) s.resources[r] = 0;
+  const cost = E.tech('ftl2').cost;
+  const r = E.rates(s);
+  const flat = E.eta(s.resources, cost, r.prod);
+  const model = E.growthModel(s, r);
+  assert.ok(model && model.n === 100 && model.reach > 100);
+  const t = E.etaGrowing(s, cost, r, model);
+  assert.ok(t > 0 && t < flat, 'sooner than at today\'s income: ' + t + ' < ' + flat);
+  assert.equal(E.etaGrowing(s, cost, r), t, 'the model is optional');
+  assert.equal(E.colonyTotal(s), 100, 'working out the model leaves the colonies as they were');
+  let waited = 0;
+  while (!E.canPay(s.resources, cost)) { E.tick(s, 0.5); waited += 0.5; }
+  assert.ok(Math.abs(waited - t) <= 1, 'predicted ' + t + ' s, took ' + waited + ' s');
+  // Before the expansion, and once the frontier is full, it is the plain estimate.
+  const f = atFtl1();
+  const rf = E.rates(f);
+  assert.equal(E.growthModel(f, rf), null);
+  f.resources.research = 0;
+  assert.equal(E.etaGrowing(f, { research: 100 }, rf), E.eta(f.resources, { research: 100 }, rf.prod));
+});
+
+test('state: version 3 saves upgrade, and the galaxy\'s waves are repaired', () => {
+  const v3 = (founded) => {
+    const s = atFtl1();
+    s.version = 3;
+    s.fleet.founded = founded;
+    delete s.expansion;
+    return JSON.parse(JSON.stringify(s));
+  };
+  const grown = EE.state.normalize(v3(EE.data.fleet.goal), 0);
+  assert.equal(grown.version, EE.state.VERSION);
+  assert.equal(grown.flags.selfSustaining, true);
+  assert.deepEqual(grown.expansion.waves, [EE.state.firstWave(EE.data.fleet.goal)]);
+  assert.equal(EE.engine.colonyTotal(grown), EE.data.fleet.goal);
+  const young = EE.state.normalize(v3(40), 0);
+  assert.deepEqual(young.expansion.waves, [], 'no galaxy before the hundredth colony');
+  assert.equal(EE.engine.colonyTotal(young), 40);
+
+  const fix = (waves, founded = EE.data.fleet.goal) => {
+    const s = atFtl1();
+    s.fleet.founded = founded;
+    s.flags.selfSustaining = founded >= EE.data.fleet.goal;
+    s.expansion = { waves };
+    return EE.state.normalize(JSON.parse(JSON.stringify(s)), 0).expansion.waves;
+  };
+  const zero = {};
+  for (const t of EE.data.tiers) zero[t.id] = 0;
+  assert.deepEqual(fix([{ galaxies: 1, colonies: { habitat: 5e6, ice: -3, arid: 'x', ghost: 9, garden: 1e400 } }]),
+    [{ galaxies: 1, colonies: Object.assign({}, zero, { habitat: 5e6 }) }]);
+  assert.deepEqual(fix([{ galaxies: 1.5, colonies: { habitat: 1 } }, 'x', null]), [EE.state.firstWave(EE.data.fleet.goal)], 'nothing usable: seeded again');
+  assert.deepEqual(fix('nope'), [EE.state.firstWave(EE.data.fleet.goal)]);
+  assert.deepEqual(fix([{ galaxies: 1, colonies: { habitat: 5e6 } }], 50), [], 'waves without the hundredth colony are dropped');
 });
 
 test('state: version 2 saves upgrade, and fleet data is repaired', () => {
@@ -505,13 +734,34 @@ test('state: version 1 saves upgrade, and bad structure data is dropped', () => 
 
 test('sim: FTL I takes 10 to 30 minutes of active play, 100 colonies about an hour', () => {
   const sim = require('./sim.js');
-  const active = sim.run({ cps: 4, every: 1, hours: 2 });
+  const active = sim.run({ cps: 4, every: 1, hours: 2, fleet: true });
   assert.ok(active.ftl1At >= 600 && active.ftl1At <= 1800, 'active FTL I: ' + active.ftl1At + ' s');
   assert.ok(active.colony100At >= 45 * 60 && active.colony100At <= 75 * 60, 'active 100 colonies: ' + active.colony100At + ' s');
   assert.equal(active.colonyAt.length, EE.data.fleet.goal);
-  const idle = sim.run({ cps: 0, every: 300, hours: 3 });
+  const idle = sim.run({ cps: 0, every: 300, hours: 3, fleet: true });
   assert.ok(idle.ftl1At > active.ftl1At && idle.ftl1At <= 3600, 'idle FTL I: ' + idle.ftl1At + ' s');
   assert.ok(idle.colony100At > active.colony100At && idle.colony100At <= 2 * 3600, 'idle 100 colonies: ' + idle.colony100At + ' s');
+});
+
+test('sim: the colonies settle most of the Milky Way in about 8 to 14 hours', () => {
+  const sim = require('./sim.js');
+  const E = EE.engine;
+  const active = sim.run({ cps: 4, every: 1, hours: 20 });
+  const at = active.shareAt[0.7];
+  assert.ok(at >= 8 * 3600 && at <= 14 * 3600, 'active 70%: ' + at + ' s');
+  assert.ok(active.shareAt[0.01] < active.shareAt[0.1] && active.shareAt[0.1] < at);
+  // Every drive is researched on the way, and each one only after the colonies are well spread.
+  const drives = EE.data.research.filter((t) => t.effects.some((e) => e.type === 'frontier') && t.id !== 'ftl1');
+  let last = active.colony100At;
+  for (const t of drives) {
+    const when = active.techAt[t.name];
+    assert.ok(when > last, t.name + ' at ' + when + ' s');
+    assert.ok(when - last >= 5 * 60 && when - last <= 2.5 * 3600, t.name + ' ' + Math.round((when - last) / 60) + ' minutes after the last');
+    last = when;
+  }
+  assert.equal(E.frontier(active.state), EE.data.galaxy.regions[EE.data.galaxy.regions.length - 1].ly);
+  const idle = sim.run({ cps: 0, every: 300, hours: 24 });
+  assert.ok(idle.shareAt[0.7] > at && idle.shareAt[0.7] <= 16 * 3600, 'idle 70%: ' + idle.shareAt[0.7] + ' s');
 });
 
 test('save: export strings round trip, including non-ASCII text', () => {
