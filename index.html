@@ -1,89 +1,47 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>The Undying Hand — From Stone Age to Galactic Empire</title>
-  <link rel="stylesheet" href="css/style.css">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Exodus Engine</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Jost:wght@400;500;600&display=swap">
+<link rel="stylesheet" href="css/style.css">
 </head>
-<body data-era="stone">
-  <canvas id="bg-canvas"></canvas>
-  <div id="app">
-    <header id="header">
-      <div class="brand"><span class="brand-title">The Undying Hand</span><span class="brand-sub">From Stone Age to Galactic Empire</span></div>
-      <div id="era-badge" class="era-badge"></div>
-      <div id="res-bar" class="res-bar"></div>
-      <div id="pp-chip" class="pp-chip hidden"></div>
-      <div class="hdr-btns"><button id="btn-agents" class="btn small agents-toggle hidden" title="Pause / resume all agents (P)"></button><button id="btn-mute" class="btn small icon-btn" title="Mute (M)"></button><button id="btn-save" class="btn small" title="Save (S)">Save</button></div>
-    </header>
-    <nav id="tabbar" class="tabbar"></nav>
-    <div id="main">
-      <section id="tab-content"></section>
-      <aside id="sidebar">
-        <div id="era-card" class="card era-card"></div>
-        <div id="res-panel" class="card res-panel"></div>
-        <div class="card log-panel"><div class="panel-title">Chronicle</div><div id="log" class="log"></div></div>
-      </aside>
-    </div>
+<body>
+<header class="top">
+  <svg id="sky" class="sky" viewBox="0 0 1600 220" preserveAspectRatio="xMidYMid slice" aria-hidden="true"></svg>
+  <div class="top-in">
+    <h1>Exodus Engine</h1>
+    <dl id="res" class="res" aria-label="Resources"></dl>
   </div>
-  <canvas id="fx-canvas"></canvas>
-  <div id="popups"></div>
-  <div id="toasts"></div>
-  <div id="transition" class="transition"></div>
-  <div id="modal-root"></div>
-  <div id="dev-panel" class="dev-panel"></div>
-
-  <!-- library -->
-  <script src="lib/break_infinity.min.js"></script>
-  <!-- optional asset overrides (icons) -->
-  <script src="assets/manifest.js"></script>
-  <!-- core -->
-  <script src="js/core/util.js"></script>
-  <script src="js/config.js"></script>
-  <script src="js/core/format.js"></script>
-  <script src="js/core/events.js"></script>
-  <script src="js/core/state.js"></script>
-  <script src="js/core/modifiers.js"></script>
-  <!-- engine + persistence -->
-  <script src="js/game.js"></script>
-  <script src="js/save.js"></script>
-  <!-- systems -->
-  <script src="js/systems/production.js"></script>
-  <script src="js/systems/eras.js"></script>
-  <script src="js/systems/research.js"></script>
-  <script src="js/systems/trade.js"></script>
-  <script src="js/systems/rites.js"></script>
-  <script src="js/systems/grid.js"></script>
-  <script src="js/systems/compute.js"></script>
-  <script src="js/systems/megaprojects.js"></script>
-  <script src="js/systems/agents.js"></script>
-  <script src="js/systems/achievements.js"></script>
-  <script src="js/systems/prestige.js"></script>
-  <script src="js/systems/powertree.js"></script>
-  <script src="js/systems/expansion.js"></script>
-  <script src="js/systems/war.js"></script>
-  <script src="js/offline.js"></script>
-  <script src="js/loop.js"></script>
-  <!-- ui -->
-  <script src="js/ui/dom.js"></script>
-  <script src="js/ui/icons.js"></script>
-  <script src="js/ui/describe.js"></script>
-  <script src="js/ui/ui.js"></script>
-  <script src="js/ui/production.js"></script>
-  <script src="js/ui/research.js"></script>
-  <script src="js/ui/mechanics.js"></script>
-  <script src="js/ui/agents.js"></script>
-  <script src="js/ui/powertree.js"></script>
-  <script src="js/ui/galaxyview.js"></script>
-  <script src="js/ui/galaxy.js"></script>
-  <script src="js/ui/war.js"></script>
-  <script src="js/ui/achievements.js"></script>
-  <script src="js/ui/stats.js"></script>
-  <script src="js/ui/settings.js"></script>
-  <script src="js/ui/modals.js"></script>
-  <script src="js/ui/juice.js"></script>
-  <script src="js/ui/audio.js"></script>
-  <script src="js/ui/dev.js"></script>
-  <script src="js/main.js"></script>
+</header>
+<nav id="tabs" class="tabs" role="tablist" aria-label="Sections"></nav>
+<main class="main">
+  <section id="view" class="view" role="tabpanel"></section>
+  <aside class="logbox" aria-labelledby="log-h">
+    <h2 id="log-h">Log</h2>
+    <ol id="log" class="log"></ol>
+  </aside>
+</main>
+<footer class="foot">
+  <span id="save-status">Starting</span>
+  <span id="build"></span>
+</footer>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<noscript><p class="noscript">Exodus Engine needs JavaScript to run.</p></noscript>
+<script src="js/namespace.js"></script>
+<script src="js/config.js"></script>
+<script src="js/data/resources.js"></script>
+<script src="js/data/sol.js"></script>
+<script src="js/format.js"></script>
+<script src="js/state.js"></script>
+<script src="js/engine.js"></script>
+<script src="js/save.js"></script>
+<script src="js/cloud.js"></script>
+<script src="js/ui.js"></script>
+<script src="js/input.js"></script>
+<script src="js/main.js"></script>
 </body>
 </html>

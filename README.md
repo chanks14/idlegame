@@ -1,0 +1,10 @@
+# Exodus Engine
+
+An idle game about what comes after the first faster-than-light drive. No aliens: just real star counts,
+planets and exponential growth, from Earth to the observable universe.
+
+Open `index.html` in a browser to play. No build step and no dependencies.
+
+- Design and milestones: [PLAN.md](PLAN.md)
+- What is built so far: [PROGRESS.md](PROGRESS.md)
+- Tests: `node tools/test.js` (unit) and `node tools/smoke.js` (browser, needs Playwright with Chromium)

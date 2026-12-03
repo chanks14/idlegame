@@ -1,95 +1,139 @@
-'use strict';
-// Boot: load or create state, apply offline progress, start loop + UI refresh, wire hotkeys.
-(function () {
-  const IG = globalThis.IG || (globalThis.IG = {});
+// Exodus Engine: boot, the fixed-step loop, autosave and whole-state replacement.
+(function (EE) {
+  'use strict';
+  const C = EE.config;
+  const game = (EE.game = { state: null, bootStamp: 0 });
+  let acc = 0;
+  let lastRender = 0;
+  let lastCloud = 0;
+  let started = false;
 
-  let uiTimer = null;
-
-  function loadState(state, fromImport) {
-    IG.state = state;
-    IG.Game.refresh();
-    if (IG.UI.rebuildAll) IG.UI.rebuildAll();
-    IG.Loop.resetClock();
-    if (fromImport) IG.Save.save();
-    IG.Bus.emit('loaded');
+  function opening(s) {
+    EE.state.log(s, 'Earth. A lab team has just shown that a warp bubble can hold. Turning it into a drive will take industry first.');
   }
 
-  function hardReset() {
-    IG.Save.wipe();
-    IG.Save.blocked = true;
-    IG.Game.newGame();
-    IG.Save.blocked = false;
-    IG.Save.save();
-    IG.UI.rebuildAll();
-    IG.Log.add('A stranger wakes beside a dying fire, remembering nothing.', 'era');
-    IG.UI.toast('All progress erased.');
+  function welcomeBack(s, res) {
+    if (res.seconds < C.OFFLINE_NOTICE_SECONDS) return;
+    const capped = res.capped ? ' (the offline limit is ' + EE.format.time(C.OFFLINE_CAP_SECONDS) + ')' : '';
+    EE.state.log(s, 'Welcome back. ' + EE.format.time(res.seconds) + ' of progress simulated' + capped + '.');
   }
 
-  function offlineOnLoad() {
-    const s = IG.state;
-    const away = (IG.util.now() - (s.meta.lastSeen || IG.util.now())) / 1000;
-    if (away >= 5) {
-      const sum = IG.Offline.simulate(away);
-      if (away >= IG.CONFIG.loop.welcomeBackMin) setTimeout(() => IG.UI.welcomeBack(sum), 300);
+  function saveLocal(now) {
+    return EE.save.writeLocal(game.state, now);
+  }
+
+  function pushCloud(now) {
+    lastCloud = now || Date.now();
+    EE.cloud.push(game.state);
+  }
+
+  // Runs every 50 ms, but measures real time: browsers slow timers in background tabs,
+  // and a sleeping laptop stops them, so long gaps are simulated in bulk.
+  function loop() {
+    const s = game.state;
+    const now = Date.now();
+    const gap = (now - s.lastTick) / 1000;
+    if (gap > C.TICK_SECONDS * C.MAX_FRAME_STEPS) {
+      acc = 0;
+      EE.engine.catchUp(s, now, C.OFFLINE_CAP_SECONDS);
+    } else if (gap > 0) {
+      s.lastTick = now;
+      acc += gap;
+      while (acc >= C.TICK_SECONDS) {
+        EE.engine.tick(s, C.TICK_SECONDS);
+        acc -= C.TICK_SECONDS;
+      }
+    } else if (gap < 0) {
+      s.lastTick = now;  // the clock moved backwards
+    }
+    if (EE.save.available() && now - s.lastSave >= s.settings.autosave * 1000) saveLocal(now);
+    if (EE.cloud.status === 'on' && !document.hidden && now - lastCloud >= C.CLOUD_PUSH_MS) pushCloud(now);
+    if (!document.hidden && now - lastRender >= C.RENDER_MS) {
+      lastRender = now;
+      EE.ui.refresh();
     }
   }
 
-  // ------------------------------------------------------------------ hotkeys
-  let typed = '';
-  function onKey(e) {
-    const tag = (e.target && e.target.tagName) || '';
-    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-    if (e.ctrlKey || e.metaKey || e.altKey) return;
-    const k = e.key;
-    typed = (typed + k.toLowerCase()).slice(-4);
-    if (typed === 'aeon') { typed = ''; IG.Dev.enable(); return; }
-    if (k === '`') { IG.Dev.toggle(); return; }
-    if (k === 'Escape') {
-      const backs = document.querySelectorAll('.modal-back');
-      if (backs.length) backs[backs.length - 1].remove();
-      return;
+  game.saveNow = function (announce) {
+    const ok = saveLocal();
+    pushCloud();
+    if (announce) {
+      if (ok) EE.ui.toast('Game saved.');
+      else if (EE.cloud.status === 'on') EE.ui.toast('Saved to the cloud. This browser blocks saving here.');
+      else EE.ui.toast('This browser blocks saving here. Use Export in Settings to keep your progress.');
     }
-    if (document.querySelector('.modal-back')) return;
-    if (k === ' ' || k === 'f' || k === 'F') {
-      if (IG.state.run.era >= 0) { e.preventDefault(); IG.Prod.forage(1); }
-      return;
-    }
-    if (k === 'b' || k === 'B') { IG.UI.cycleBuyMode(); IG.UI.toast('Buy ' + (IG.state.settings.buyMult === 'max' ? 'Max' : 'x' + IG.state.settings.buyMult)); return; }
-    if (k === 's' || k === 'S') { if (IG.Save.save()) IG.UI.toast('Game saved.'); return; }
-    if (k === 'a' || k === 'A') { IG.Eras.advance(); return; }
-    if (k === 'r' || k === 'R') { const id = IG.Research.cheapestAffordable(); if (id) IG.Research.buy(id); return; }
-    if (k === 'p' || k === 'P') { IG.Agents.setPaused(!IG.Agents.paused()); IG.UI.toast(IG.Agents.paused() ? 'Agents paused' : 'Agents resumed'); return; }
-    if (k === 'm' || k === 'M') { IG.state.settings.mute = !IG.state.settings.mute; IG.Bus.emit('settings', 'mute'); IG.UI.toast(IG.state.settings.mute ? 'Muted' : 'Sound on'); return; }
-    if (k >= '1' && k <= '9') {
-      const visible = IG.UI.tabs.filter((t) => t.isUnlocked());
-      const t = visible[parseInt(k, 10) - 1];
-      if (t) IG.UI.switchTab(t.id);
-    }
-  }
+    return ok;
+  };
 
-  function boot() {
-    const loaded = IG.Save.load();
-    if (loaded) {
-      IG.state = loaded;
-      IG.Game.refresh();
+  // Replaces the whole game: an import, a restored backup, a reset, or a newer cloud save.
+  // The game being replaced goes to the backup slot first.
+  game.replace = function (next, why) {
+    const now = Date.now();
+    saveLocal(now);
+    EE.save.backupLocal();
+    if (why === 'cloud') {
+      const res = EE.engine.catchUp(next, now, C.OFFLINE_CAP_SECONDS);
+      const since = res.seconds >= C.OFFLINE_NOTICE_SECONDS ? ' and simulated ' + EE.format.time(res.seconds) + ' since it was made' : '';
+      EE.state.log(next, 'Loaded your newer cloud save' + since + '.');
     } else {
-      IG.Game.newGame();
-      IG.Log.add('A stranger wakes beside a dying fire. The tribe does not know your name. They will.', 'era');
+      next.lastTick = now;  // no offline credit for imported or restored saves
+      if (why === 'import') EE.state.log(next, 'Save imported.');
+      if (why === 'restore') EE.state.log(next, 'Backup restored.');
     }
-    if (/[?&]dev=1/.test(location.search)) IG.state.meta.devMode = true;
-    IG.UI.init();
-    IG.Juice.init();
-    if (IG.Audio) IG.Audio.init();
-    if (loaded) offlineOnLoad();
-    IG.Loop.start();
-    document.addEventListener('keydown', onKey);
-    uiTimer = setInterval(() => {
-      try { IG.UI.refresh(); } catch (err) { console.error(err); }
-    }, 1000 / IG.CONFIG.ui.refreshHz);
-    IG.UI.refresh();
-    if (IG.state.meta.devMode) IG.UI.toast('Developer mode — press ` for the panel.');
+    if (why !== 'reset') next.ui.tab = game.state.ui.tab;  // stay on the open tab; a reset starts on Earth
+    game.state = next;
+    acc = 0;
+    saveLocal(now);
+    EE.ui.rebuild();
+    if (why !== 'cloud') pushCloud(now);
+  };
+
+  game.hardReset = function () {
+    const fresh = EE.state.create(Date.now());
+    opening(fresh);
+    game.replace(fresh, 'reset');
+  };
+
+  function start(hot) {
+    if (started) return;
+    started = true;
+    const now = Date.now();
+    let s = null;
+    let source = 'new';
+    let note = null;
+    if (hot && typeof hot === 'object' && hot.version) {
+      try { s = EE.state.normalize(hot, now); source = 'hot'; } catch (e) { s = null; }
+    }
+    if (!s) {
+      const r = EE.save.readLocal(now);
+      if (r.state) { s = r.state; source = 'local'; }
+      note = r.error;
+    }
+    if (!s) {
+      s = EE.state.create(now);
+      opening(s);
+    }
+    if (note) EE.state.log(s, note);
+    game.state = s;
+    game.bootStamp = source === 'new' ? 0 : s.lastTick;  // a brand-new game always yields to a cloud save
+    const res = EE.engine.catchUp(s, now, C.OFFLINE_CAP_SECONDS);
+    if (source === 'local') welcomeBack(s, res);
+
+    EE.ui.init();
+    EE.input.init();
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) { saveLocal(); pushCloud(); } else { loop(); }
+    });
+    window.addEventListener('pagehide', () => saveLocal());
+    setInterval(loop, C.TICK_SECONDS * 1000);
+
+    const hotApi = globalThis.claude && globalThis.claude.hot;
+    if (hotApi && typeof hotApi.snapshot === 'function') hotApi.snapshot(() => game.state);
+    EE.cloud.init(game).then(() => EE.ui.refresh());
   }
 
-  IG.Main = { boot, loadState, hardReset };
-  window.addEventListener('DOMContentLoaded', boot);
-})();
+  // On claude.ai a republish keeps the running game (hot snapshot); anywhere else, boot now.
+  const hotApi = globalThis.claude && globalThis.claude.hot;
+  if (hotApi && typeof hotApi.ready === 'function') hotApi.ready(start);
+  else start((hotApi && hotApi.data) || {});
+})(globalThis.EE);
