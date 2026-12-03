@@ -1,10 +1,13 @@
-// Exodus Engine: keyboard shortcuts. M mine · B buy the most of every structure · 1-9 tabs · S save.
+// Exodus Engine: keyboard shortcuts. M mine · B buy the most of every structure · C build a colony ship ·
+// L launch · 1-9 tabs · S save.
 // Ignored while typing in a field or with a modifier held; holding M down does not repeat.
 (function (EE) {
   'use strict';
 
   function typing(t) {
-    return !!t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
+    if (!t) return false;
+    if (t.tagName === 'INPUT') return !/^(checkbox|radio|button|submit|reset)$/.test(t.type);
+    return t.isContentEditable || /^(TEXTAREA|SELECT)$/.test(t.tagName);
   }
 
   function onKey(e) {
@@ -16,6 +19,9 @@
     } else if (k === 'b') {
       e.preventDefault();
       if (!e.repeat) EE.ui.buyAll();
+    } else if ((k === 'c' || k === 'l') && EE.engine.fleetOpen(EE.game.state)) {
+      e.preventDefault();
+      if (!e.repeat) (k === 'c' ? EE.ui.orderShip : EE.ui.launch)();
     } else if (k === 's') {
       e.preventDefault();
       if (!e.repeat) EE.game.saveNow(true);

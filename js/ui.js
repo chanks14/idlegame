@@ -74,30 +74,46 @@
   let tabSig = null;
   let tabShown = null;
   let viewSig = null;
+  let viewTab = null;
   let logSeen = -1;
   let doneOpen = false;
+  let foundedOpen = false;
+  let sustainSeen = null;   // flags.selfSustaining at the last refresh (null before the first)
 
   // ----- header resources -----
   function renderResources() {
     const s = S();
     const vis = EE.data.resources.filter((r) => r.visible(s));
-    const sig = vis.map((r) => r.id).join();
+    const sig = vis.map((r) => r.id).join() + (s.flags.ftl1 ? ',colonies' : '');
     if (sig === resSig) return;
     resSig = sig;
     res = binder();
-    $('res').replaceChildren(...vis.map((r) => {
+    const items = vis.map((r) => {
       const val = res.text(h('span', { class: 'res-val', id: 'res-' + r.id }), () => F.num(S().resources[r.id]));
       const rate = res.text(h('span', { class: 'res-rate' }), () => F.rate(cur.prod[r.id]));
       return h('div', { class: 'res-item' }, h('dt', { text: r.name }), h('dd', null, val, rate));
-    }));
+    });
+    if (s.flags.ftl1) {
+      const val = res.text(h('span', { class: 'res-val', id: 'res-colonies' }), () => F.int(S().fleet.founded));
+      const of = res.text(h('span', { class: 'res-rate' }), () => (EE.engine.fleetOpen(S()) ? 'of ' + EE.data.fleet.goal : ''));
+      items.push(h('div', { class: 'res-item' }, h('dt', { text: 'Colonies' }), h('dd', null, val, of)));
+    }
+    $('res').replaceChildren(...items);
   }
 
   // ----- tabs -----
   // sig(s): what the view shows; the view is rebuilt when it changes.
-  // alert(s): shows a dot on the tab (a technology is ready to research).
+  // alert(s): shows a dot on the tab (something is ready), described by alertText.
   const TABS = [
     { id: 'sol', label: 'Sol', visible: () => true, build: buildSol, sig: solSig },
-    { id: 'research', label: 'Research', visible: (s) => s.unlocks.research, build: buildResearch, sig: researchSig, alert: researchReady },
+    {
+      id: 'fleet', label: 'Fleet', visible: (s) => EE.engine.fleetOpen(s), build: buildFleet, sig: fleetSig,
+      alert: fleetReady, alertText: ', a ship can be built or launched',
+    },
+    {
+      id: 'research', label: 'Research', visible: (s) => s.unlocks.research, build: buildResearch, sig: researchSig,
+      alert: researchReady, alertText: ', a technology is ready',
+    },
     { id: 'stats', label: 'Stats', visible: () => true, build: buildStats, sig: statsSig },
     { id: 'options', label: 'Settings', visible: () => true, build: buildSettings },
   ];
@@ -122,7 +138,7 @@
       $('tabs').replaceChildren(...vis.map((t, i) => h('button', {
         class: 'tab', type: 'button', role: 'tab', id: 'tab-' + t.id, 'aria-controls': 'view', onclick: () => show(t.id),
       }, t.label,
-      t.alert ? h('span', { class: 'dot', hidden: true }, h('span', { class: 'sr', text: ', a technology is ready' })) : null,
+      t.alert ? h('span', { class: 'dot', hidden: true }, h('span', { class: 'sr', text: t.alertText })) : null,
       h('kbd', { 'aria-hidden': 'true', text: String(i + 1) }))));
     }
     if (tabShown !== s.ui.tab) {
@@ -154,6 +170,7 @@
     el.replaceChildren();
     el.setAttribute('aria-labelledby', 'tab-' + t.id);
     viewSig = t.sig ? t.sig(S()) : null;
+    viewTab = t.id;
     t.build(el, view);
     if (keep) {
       const again = $(keep);
@@ -174,7 +191,8 @@
   // "50 materials/s and 10 research/s", in header order.
   function outText(makes, times) {
     const k = times || 1;
-    return EE.data.resourceIds.filter((r) => r in makes).map((r) => F.num(makes[r] * k) + ' ' + RES_NAME[r] + '/s').join(' and ');
+    const parts = EE.data.resourceIds.filter((r) => r in makes).map((r) => F.num(makes[r] * k) + ' ' + RES_NAME[r] + '/s');
+    return parts.length > 2 ? parts.slice(0, -1).join(', ') + ' and ' + parts[parts.length - 1] : parts.join(' and ');
   }
 
   function effectText(e) {
@@ -186,6 +204,13 @@
     if (e.type === 'minePct') return 'Each press of Mine adds ' + pct(e.pct) + ' of your materials per second';
     if (e.type === 'autoMine') return 'Mine presses itself ' + e.perSecond + ' times a second';
     if (e.type === 'flag') return e.text || '';
+    if (e.type === 'colony') return (e.resource ? 'Colony ' + RES_NAME[e.resource] : 'Colony output') + ' ×' + e.x;
+    if (e.type === 'hull') return 'Colony ships cost ×' + e.x;
+    if (e.type === 'build') return 'Build time ×' + e.x;
+    if (e.type === 'launch') return 'Launch energy ×' + e.x;
+    if (e.type === 'queue') return 'The yard takes ' + e.add + ' more ships on order';
+    if (e.type === 'autoLaunch') return 'Ready ships launch themselves';
+    if (e.type === 'autoBuild') return 'The yard orders ships by itself';
     return '';
   }
 
@@ -223,7 +248,7 @@
       const r = Object.keys(cost).find((k) => s.resources[k] < cost[k] && !(cur.prod[k] > 0));
       return 'needs ' + RES_NAME[r] + ' income';
     }
-    return 'ready in ' + F.time(Math.ceil(t));
+    return 'affordable in ' + F.time(Math.ceil(t));
   }
 
   // The cost line, then when it will be affordable (empty once it is).
@@ -237,8 +262,17 @@
   function ftlPanel() {
     return h('section', { class: 'goal', id: 'ftl-done' },
       h('h2', { text: 'FTL I complete' }),
-      h('p', { text: 'The Alcubierre prototype holds its bubble, and the nearest stars are in reach. Colony ships come in the next build.' }),
-      h('p', { class: 'dim', text: 'Reached after ' + F.time(S().stats.ftl1At) + ' of play. Sol keeps producing in the meantime.' }));
+      h('p', { text: 'The Alcubierre prototype holds its bubble, and every star within ' + EE.data.fleet.reach +
+        ' light-years is in reach. Build colony ships and launch them from the Fleet tab.' }),
+      h('p', { class: 'dim', text: 'Reached after ' + F.time(S().stats.ftl1At) + ' of play.' }));
+  }
+
+  function sustainPanel() {
+    return h('section', { class: 'goal', id: 'sustained' },
+      h('h2', { text: 'Self-Sustaining Expansion' }),
+      EE.data.fleet.interlude.map((line) => h('p', { text: line })),
+      h('p', { class: 'dim', text: 'Reached after ' + F.time(S().stats.colony100At) + ' of play. The expansion engine comes in the ' +
+        'next build; Sol and the colonies keep producing in the meantime.' }));
   }
 
   // ----- Sol -----
@@ -246,7 +280,8 @@
 
   function solSig(s) {
     const E = EE.engine;
-    return EE.data.sol.buildings.map((d) => (E.isVisible(s, d) ? 1 : 0)).join('') + (s.flags.ftl1 ? 'F' : '') + (s.unlocks.research ? 'R' : '');
+    return EE.data.sol.buildings.map((d) => (E.isVisible(s, d) ? 1 : 0)).join('') + (s.flags.ftl1 ? 'F' : '') +
+      (s.flags.selfSustaining ? 'S' : '') + (s.unlocks.research ? 'R' : '');
   }
 
   function pressText() {
@@ -265,7 +300,8 @@
   function buildSol(el, b) {
     const s = S();
     const E = EE.engine;
-    if (s.flags.ftl1) el.append(ftlPanel());
+    if (s.flags.selfSustaining) el.append(sustainPanel());
+    else if (s.flags.ftl1) el.append(ftlPanel());
 
     const mineBtn = h('button', { class: 'btn', type: 'button', id: 'mine' }, 'Mine', h('kbd', { 'aria-hidden': 'true', text: 'M' }));
     mineBtn.addEventListener('click', () => mine(mineBtn));
@@ -349,6 +385,183 @@
     anchor.append(p);
   }
 
+  // ----- Fleet (colony ships, until the 100th colony) -----
+  function fleetSig(s) {
+    const m = EE.engine.mods(s);
+    return String(m.autoLaunch) + m.autoBuild;
+  }
+
+  // A dot on the tab when the player could build or launch and automation will not do it.
+  function fleetReady(s) {
+    const E = EE.engine;
+    const m = E.mods(s);
+    return (E.canLaunch(s, m) && !(m.autoLaunch && s.fleet.autoLaunch)) || (E.canOrder(s, m) && !(m.autoBuild && s.fleet.autoBuild));
+  }
+
+  function kindOf(site) {
+    const one = EE.engine.tierOf(site.type).one;
+    return one.charAt(0).toUpperCase() + one.slice(1);
+  }
+
+  function yardStatus() {
+    const s = S();
+    const f = s.fleet;
+    if (f.queue) {
+      const left = Math.max(0, EE.engine.buildTime(s, cur.rates.mods) - f.progress);
+      return 'Building: ' + F.time(Math.ceil(left)) + ' left' + (f.queue > 1 ? ', then ' + (f.queue - 1) + ' more' : '');
+    }
+    return EE.engine.orderBlock(s, cur.rates.mods) === 'enough' ? 'Every remaining colony has its ship' : 'The yard is idle';
+  }
+
+  function dockStatus() {
+    const s = S();
+    const n = s.fleet.ready;
+    const auto = cur.rates.mods.autoLaunch && s.fleet.autoLaunch;
+    if (!n) return auto ? 'Ships launch as soon as they are built and fuelled' : 'No ship ready yet';
+    return (n === 1 ? '1 ship ready' : n + ' ships ready') + (auto ? ', launching once fuelled' : '');
+  }
+
+  function siteRow(site) {
+    return h('tr', null, h('th', { scope: 'row', text: site.name }), h('td', { class: 'kind', text: kindOf(site) }),
+      h('td', { text: F.distance(site.ly) }));
+  }
+
+  function checkbox(id, label, key) {
+    const box = h('input', { type: 'checkbox', id, checked: S().fleet[key] });
+    box.addEventListener('change', () => {
+      S().fleet[key] = box.checked;
+      refresh();
+    });
+    return h('label', { class: 'check', for: id }, box, label);
+  }
+
+  function buildFleet(el, b) {
+    const s = S();
+    const E = EE.engine;
+    const FL = EE.data.fleet;
+    const m = () => cur.rates.mods;
+    const next = () => E.nextSite(S()) || EE.data.stars[FL.goal - 1];
+
+    el.append(
+      h('h2', { class: 'label', text: 'Colonies' }),
+      b.text(h('p', { class: 'big', id: 'colonies-big' }), () => F.int(S().fleet.founded)),
+      b.text(h('p', { class: 'sub' }), () => {
+        const n = S().fleet.founded;
+        const each = E.colonyOutput(m());
+        return 'of ' + FL.goal + '. ' + (n ? 'Together they make ' + outText(each, n) : 'Each one makes ' + outText(each)) + '.';
+      }),
+    );
+
+    const build = h('button', { class: 'btn', type: 'button', id: 'build-ship', 'aria-describedby': 'name-ship' },
+      'Build', h('kbd', { 'aria-hidden': 'true', text: 'C' }));
+    b.prop(build, 'disabled', () => !E.canOrder(S(), m()));
+    build.addEventListener('click', orderShip);
+    const go = h('button', { class: 'btn', type: 'button', id: 'launch', 'aria-describedby': 'name-next' },
+      'Launch', h('kbd', { 'aria-hidden': 'true', text: 'L' }));
+    b.prop(go, 'disabled', () => !E.canLaunch(S(), m()));
+    go.addEventListener('click', launch);
+
+    const hullPrice = priceView(b, Object.keys(FL.hull), () => E.hullCost(S(), m()));
+    for (const p of hullPrice) b.prop(p, 'hidden', () => E.orderBlock(S(), m()) === 'enough');
+    const yard = h('div', { class: 'item', id: 'yard' },
+      b.text(h('span', { class: 'n', title: 'Ships on order' }), () => F.int(S().fleet.queue)),
+      h('div', { class: 'what' },
+        h('h3', { id: 'name-ship' }, 'Colony ship', h('span', { class: 'where', text: ' · Earth orbit' })),
+        b.text(h('p', { class: 'about' }), () => 'A warp hull with a seed factory and a crew in cold sleep. Each takes ' +
+          F.time(Math.ceil(E.buildTime(S(), m()))) + ' in the yard.')),
+      h('div', { class: 'nums' },
+        b.text(h('p', { class: 'out', id: 'yard-status' }), yardStatus),
+        b.text(h('p', { class: 'total' }), () => (m().queue > 1 ? S().fleet.queue + ' of ' + m().queue + ' on order' : '')),
+        hullPrice),
+      build);
+
+    const dock = h('div', { class: 'item', id: 'dock' },
+      b.text(h('span', { class: 'n', title: 'Ships ready' }), () => F.int(S().fleet.ready)),
+      h('div', { class: 'what' },
+        h('h3', { id: 'name-next' }, b.text(h('span', { id: 'next-name' }), () => next().name),
+          b.text(h('span', { class: 'where' }), () => ' · ' + F.distance(next().ly))),
+        b.text(h('p', { class: 'about' }), () => 'Next destination: ' + kindOf(next()).toLowerCase() + ', ' + next().star)),
+      h('div', { class: 'nums' },
+        b.text(h('p', { class: 'out', id: 'dock-status' }), dockStatus),
+        priceView(b, ['energy'], () => E.launchCost(S(), m()))),
+      go);
+
+    el.append(
+      h('h2', { class: 'label section-head', text: 'Shipyard' }),
+      h('div', { class: 'ledger' }, yard, dock),
+    );
+
+    const mods = E.mods(s);
+    const checks = [];
+    if (mods.autoLaunch) checks.push(checkbox('auto-launch', 'Launch ready ships by themselves', 'autoLaunch'));
+    if (mods.autoBuild) checks.push(checkbox('auto-build', 'Keep the yard’s queue full', 'autoBuild'));
+    if (checks.length) el.append(h('div', { class: 'row checks' }, checks));
+
+    // The five sites after the next one.
+    const rows = [];
+    for (let i = 1; i <= 5; i++) {
+      const at = () => S().fleet.founded + i;
+      const site = () => EE.data.stars[Math.min(at(), FL.goal - 1)];
+      const tr = h('tr', null,
+        b.text(h('th', { scope: 'row' }), () => site().name),
+        b.text(h('td', { class: 'kind' }), () => kindOf(site())),
+        b.text(h('td'), () => F.distance(site().ly)));
+      b.prop(tr, 'hidden', () => at() >= FL.goal);
+      rows.push(tr);
+    }
+    el.append(
+      h('h2', { class: 'label section-head', text: 'After that' }),
+      h('div', { class: 'scroll' }, h('table', { class: 'stats sites', id: 'upcoming' }, h('tbody', null, rows))),
+    );
+
+    // Colonies founded so far, oldest first; new ones are appended as they are founded.
+    const list = h('tbody');
+    b.run(() => {
+      const n = S().fleet.founded;
+      while (list.children.length > n) list.lastChild.remove();
+      while (list.children.length < n) list.append(siteRow(EE.data.stars[list.children.length]));
+    });
+    const kinds = h('p', { class: 'dim' });
+    b.text(kinds, () => {
+      const count = {};
+      for (let i = 0; i < S().fleet.founded; i++) count[EE.data.stars[i].type] = (count[EE.data.stars[i].type] || 0) + 1;
+      return EE.data.tiers.filter((t) => count[t.id]).map((t) => count[t.id] + ' ' + (count[t.id] === 1 ? t.one : t.name.toLowerCase())).join(' · ');
+    });
+    const det = h('details', { class: 'done', id: 'founded', open: foundedOpen },
+      b.text(h('summary'), () => 'Colonies founded (' + S().fleet.founded + ')'), kinds,
+      h('div', { class: 'scroll' }, h('table', { class: 'stats sites' }, list)));
+    det.addEventListener('toggle', () => { foundedOpen = det.open; });
+    b.prop(det, 'hidden', () => !S().fleet.founded);
+    el.append(det);
+  }
+
+  // Orders a ship (button or C key). From the keyboard, says why when it cannot.
+  function orderShip() {
+    const s = S();
+    const E = EE.engine;
+    if (!E.fleetOpen(s)) return;
+    if (!E.orderShip(s)) {
+      const why = E.orderBlock(s);
+      toast(why === 'enough' ? 'Every remaining colony already has a ship.' : why === 'full' ? 'The yard’s queue is full.' : 'Not enough to pay for a hull yet.');
+      return;
+    }
+    refresh();
+  }
+
+  // Launches a ready ship (button or L key).
+  function launch() {
+    const s = S();
+    const E = EE.engine;
+    if (!E.fleetOpen(s)) return;
+    const site = E.launch(s, Date.now());
+    if (!site) {
+      toast(s.fleet.ready ? 'Not enough energy to launch yet.' : 'No ship is ready to launch.');
+      return;
+    }
+    if (s.fleet.founded === 1) toast('First colony: ' + site.name + '.');
+    refresh();
+  }
+
   // ----- Research -----
   function researchSig(s) {
     const E = EE.engine;
@@ -362,11 +575,11 @@
   function buildResearch(el, b) {
     const s = S();
     const E = EE.engine;
-    if (s.flags.ftl1) el.append(ftlPanel());
     el.append(
       h('h2', { class: 'label', text: 'Research' }),
       b.text(h('p', { class: 'big', id: 'research-big' }), () => F.num(S().resources.research)),
-      h('p', { class: 'sub' }, b.text(h('span'), () => F.rate(cur.prod.research)), ' from institutes and laboratories'),
+      h('p', { class: 'sub' }, b.text(h('span'), () => F.rate(cur.prod.research)),
+        b.text(h('span', { class: 'dim' }), () => (S().fleet.founded ? ' from institutes, laboratories and colonies' : ' from institutes and laboratories'))),
     );
 
     const open = EE.data.research.filter((t) => E.techAvailable(s, t))
@@ -412,7 +625,7 @@
 
   // ----- Stats -----
   function statsSig(s) {
-    return String(!!s.unlocks.energy) + !!s.unlocks.research;
+    return String(!!s.unlocks.energy) + !!s.unlocks.research + !!s.flags.ftl1;
   }
 
   function buildStats(el, b) {
@@ -422,6 +635,10 @@
       ['Time played', () => F.time(S().time.cycle)],
       ['Time simulated while away', () => F.time(S().stats.offlineSeconds)],
       ['Time to FTL I', () => (S().stats.ftl1At ? F.time(S().stats.ftl1At) : 'Not yet')],
+      s.flags.ftl1 && ['Time to 100 colonies', () => (S().stats.colony100At ? F.time(S().stats.colony100At) : 'Not yet')],
+      s.flags.ftl1 && ['Colonies founded', () => F.int(S().fleet.founded)],
+      s.flags.ftl1 && ['Colony ships built', () => F.int(S().stats.shipsBuilt)],
+      s.flags.ftl1 && ['Distance flown by colony ships', () => F.distance(S().stats.lyFlown)],
       ['Materials produced', () => F.int(S().lifetime.materials)],
       s.unlocks.energy && ['Energy produced', () => F.int(S().lifetime.energy)],
       s.unlocks.research && ['Research produced', () => F.int(S().lifetime.research)],
@@ -550,7 +767,8 @@
         h('p', { class: 'dim', id: 'reset-help', text: 'Starts a new game. Type RESET to confirm. The current game is kept as a backup you can restore above.' }),
         field('reset-confirm', 'Confirmation', confirmIn),
         h('div', { class: 'row' }, resetBtn)),
-      h('p', { class: 'dim keys', text: 'Keys: M mine · B buy the most of every structure · 1 to ' + visibleTabs().length + ' switch tabs · S save' }),
+      h('p', { class: 'dim keys', text: 'Keys: M mine · B buy the most of every structure' +
+        (EE.engine.fleetOpen(s) ? ' · C build a colony ship · L launch' : '') + ' · 1 to ' + visibleTabs().length + ' switch tabs · S save' }),
     );
   }
 
@@ -614,7 +832,9 @@
     renderResources();
     renderTabs();
     const t = currentTab();
-    if (t.sig && t.sig(s) !== viewSig) buildViewOnly();
+    if (t.id !== viewTab || (t.sig && t.sig(s) !== viewSig)) buildViewOnly();
+    if (sustainSeen === false && s.flags.selfSustaining) toast('Self-Sustaining Expansion: one hundred colonies.');
+    sustainSeen = s.flags.selfSustaining;
     for (const f of res.fns) f();
     for (const f of shell.fns) f();
     for (const f of view.fns) f();
@@ -627,6 +847,7 @@
     tabSig = null;
     tabShown = null;
     logSeen = -1;
+    sustainSeen = null;
     F.setNotation(S().settings.notation);
     buildView();
   }
@@ -639,5 +860,5 @@
     rebuild();
   }
 
-  EE.ui = { init, refresh, rebuild, toast, show, visibleTabs, buyAll, mine: () => mine($('mine')) };
+  EE.ui = { init, refresh, rebuild, toast, show, visibleTabs, buyAll, mine: () => mine($('mine')), orderShip, launch };
 })(globalThis.EE);

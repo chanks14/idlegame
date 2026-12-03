@@ -1,4 +1,5 @@
-// Exodus Engine: technologies (PLAN.md §8). Milestone 2 holds the Sol chain that ends in FTL I.
+// Exodus Engine: technologies (PLAN.md §8): the Sol chain that ends in FTL I, then the colony-ship
+// phase (data/fleet.js).
 //
 // needs:   technologies that must be researched first
 // cost:    paid once (tune)
@@ -8,6 +9,11 @@
 //          minePct    { pct }                 each press also yields pct × materials per second
 //          autoMine   { perSecond }           Mine presses itself this many times a second
 //          flag       { id, text }            sets state.flags[id] (story milestones); text describes it
+//          colony     { x, resource? }        multiplies colony output (one resource, or all of it)
+//          hull | build | launch { x }        multiplies the price of a ship, its time in the yard, or
+//                                             the energy to launch it
+//          queue      { add }                 the yard takes this many more ships on order
+//          autoLaunch, autoBuild              ready ships launch themselves; the yard reorders by itself
 // Any technology that costs energy needs orbital_solar, so energy is visible before it is asked for.
 (function (EE) {
   'use strict';
@@ -107,6 +113,58 @@
       effects: [{ type: 'flag', id: 'ftl1', text: 'Completes the Sol phase' }],
       about: 'A working warp drive. Its range covers the nearest stars.',
       log: 'FTL I is complete. The first warp drive holds its bubble, and the nearest stars are in reach.',
+    },
+
+    // ----- colony ships (after FTL I) -----
+    {
+      id: 'modular_hulls', name: 'Modular Hulls', cost: { research: 300000 }, needs: ['ftl1'],
+      effects: [{ type: 'hull', x: 0.5 }],
+      about: 'Every ship is assembled from the same few standard sections, made by the thousand.',
+    },
+    {
+      id: 'drydocks', name: 'Orbital Drydocks', cost: { research: 400000, energy: 500000 }, needs: ['ftl1'],
+      effects: [{ type: 'build', x: 0.5 }],
+      about: 'Hulls are built in orbit, where nothing has to be lifted out of a gravity well.',
+    },
+    {
+      id: 'seed_factories', name: 'Seed Factories', cost: { research: 600000 }, needs: ['ftl1'],
+      effects: [{ type: 'colony', x: 2 }],
+      about: 'Each ship carries a compact factory that builds the rest of the colony from local rock.',
+    },
+    {
+      id: 'fleet_logistics', name: 'Fleet Logistics', cost: { research: 800000 }, needs: ['drydocks'],
+      effects: [{ type: 'queue', add: 4 }],
+      about: 'Parts are ordered months ahead, so the yard can take several ships on order at once.',
+    },
+    {
+      id: 'thin_shell', name: 'Thin-Shell Warp Bubbles', cost: { research: 1000000, energy: 1500000 }, needs: ['ftl1'],
+      effects: [{ type: 'launch', x: 0.5 }],
+      about: 'A thinner bubble wall needs half the exotic matter, and half the energy, for every trip.',
+    },
+    {
+      id: 'autonav', name: 'Autonomous Navigation', cost: { research: 1500000 }, needs: ['fleet_logistics'],
+      effects: [{ type: 'autoLaunch' }],
+      about: 'Ships plot their own course and leave the moment they are fuelled.',
+    },
+    {
+      id: 'courier_net', name: 'Courier Network', cost: { research: 2500000 }, needs: ['seed_factories'],
+      effects: [{ type: 'colony', resource: 'research', x: 3 }],
+      about: 'Small warp drones carry every colony’s data back to Earth each day.',
+    },
+    {
+      id: 'colonial_grids', name: 'Colonial Power Grids', cost: { research: 3000000 }, needs: ['seed_factories'],
+      effects: [{ type: 'colony', resource: 'energy', x: 3 }],
+      about: 'Each colony rings its star with collectors before it builds anything else.',
+    },
+    {
+      id: 'assembly_lines', name: 'Hull Assembly Lines', cost: { research: 4000000 }, needs: ['fleet_logistics', 'modular_hulls'],
+      effects: [{ type: 'build', x: 0.5 }, { type: 'queue', add: 5 }],
+      about: 'Hulls move down a line of drydocks, and a new one starts as soon as the last moves on.',
+    },
+    {
+      id: 'standing_orders', name: 'Standing Orders', cost: { research: 8000000 }, needs: ['autonav'],
+      effects: [{ type: 'autoBuild' }],
+      about: 'The yard keeps ships on order without being asked, whenever it can pay for the hulls.',
     },
   ];
 })(globalThis.EE);

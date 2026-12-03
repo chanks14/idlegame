@@ -1,12 +1,13 @@
-// Browser smoke test: loads index.html in headless Chromium and plays through the
-// milestone features (saving, offline time, cloud and hot reload, the Sol phase). Run: node tools/smoke.js [--shots <dir>]
+// Browser smoke test: loads index.html in headless Chromium and plays through the milestone features
+// (saving, offline time, cloud and hot reload, the Sol phase, colony ships). Run: node tools/smoke.js [--shots <dir>]
 'use strict';
 const path = require('node:path');
 const { chromium } = require('playwright');
 
 const ROOT = path.join(__dirname, '..');
 const URL = 'file://' + path.join(ROOT, 'index.html');
-for (const f of ['namespace', 'config', 'data/resources', 'data/sol', 'data/research', 'format', 'state', 'engine', 'save']) {
+for (const f of ['namespace', 'config', 'data/resources', 'data/sol', 'data/research', 'data/tiers', 'data/stars', 'data/fleet',
+  'format', 'state', 'engine', 'save']) {
   require(path.join(ROOT, 'js', f + '.js'));
 }
 const EE = globalThis.EE;
@@ -173,7 +174,7 @@ const seedOnce = (json) => {
   // 1c. FTL I: the last technology ends the Sol phase.
   {
     const s = EE.state.create(Date.now());
-    for (const t of EE.data.research) if (t.id !== 'ftl1') s.techs[t.id] = true;
+    for (const t of EE.data.research.slice(0, EE.data.research.findIndex((x) => x.id === 'ftl1'))) s.techs[t.id] = true;
     Object.assign(s.unlocks, { energy: true, research: true });
     Object.assign(s.resources, { materials: 1e7, energy: 2e6, research: 5e5 });
     s.buildings.institute = 3;
@@ -181,12 +182,95 @@ const seedOnce = (json) => {
     s.ui.tab = 'research';
     const { ctx, page, errors } = await open(browser, { init: seedLocal, arg: JSON.stringify(s) });
     await page.click('#research-ftl1');
-    check(await page.isVisible('#ftl-done'), 'researching FTL I shows the completion panel');
     check((await page.evaluate(() => EE.game.state.flags.ftl1)) === true, 'FTL I sets its flag');
     check(/FTL I is complete/.test(await page.textContent('#log')), 'FTL I writes its log entry');
-    await page.keyboard.press('3');
+    check(await page.isVisible('#tab-fleet'), 'FTL I opens the Fleet tab');
+    check(await page.isVisible('#research-modular_hulls'), 'the colony-ship technologies come next');
+    await page.keyboard.press('1');
+    check(/Fleet tab/.test(await page.textContent('#ftl-done')), 'the Sol tab points to the Fleet tab');
+    check(/^0$/.test((await page.textContent('#res-colonies')).trim()), 'the header counts colonies');
+    await page.keyboard.press('4');
     check(/Time to FTL I\s*21m/.test(await page.textContent('#view')), 'Stats shows the time to FTL I');
     check(errors.length === 0, 'no page errors at FTL I' + (errors.length ? ': ' + errors.join(' | ') : ''));
+    await ctx.close();
+  }
+
+  // 1d. Colony ships: build, launch, automation, and the 100th colony.
+  {
+    const s = EE.state.create(Date.now());
+    for (const t of EE.data.research) if (EE.data.research.indexOf(t) <= EE.data.research.findIndex((x) => x.id === 'ftl1')) s.techs[t.id] = true;
+    s.flags.ftl1 = true;
+    s.stats.ftl1At = 1300;
+    Object.assign(s.unlocks, { energy: true, research: true });
+    Object.assign(s.resources, { materials: 1e8, energy: 1e8, research: 0 });
+    s.buildings.institute = 3;
+    s.time.cycle = 1400;
+    s.ui.tab = 'fleet';
+    const { ctx, page, errors } = await open(browser, { init: seedOnce, arg: JSON.stringify(s) });
+    const st = (fn) => page.evaluate(fn);
+    check(await page.isVisible('#build-ship'), 'the Fleet tab shows the shipyard');
+    check(await page.isVisible('#tab-fleet .dot'), 'the Fleet tab shows a dot when a ship can be built');
+    check((await page.textContent('#next-name')).trim() === 'Proxima Centauri b', 'the first destination is Proxima Centauri b');
+    await page.click('#build-ship');
+    check((await st(() => EE.game.state.fleet.queue)) === 1, 'Build orders a ship');
+    check(/Building: \d+s left/.test(await page.textContent('#yard-status')), 'the yard shows the time left');
+    check(await page.isDisabled('#build-ship'), 'one ship at a time before research');
+    check(await page.isDisabled('#launch'), 'nothing to launch while it is being built');
+    await st(() => { EE.game.state.fleet.progress = EE.engine.buildTime(EE.game.state) - 0.1; });
+    await page.waitForFunction(() => EE.game.state.fleet.ready === 1);
+    await page.waitForFunction(() => !document.querySelector('#launch').disabled);
+    check(/1 ship ready/.test(await page.textContent('#dock-status')), 'a finished ship waits to launch');
+    await page.keyboard.press('l');
+    check((await st(() => EE.game.state.fleet.founded)) === 1, 'the L key launches and founds a colony');
+    check(/Colony established: Proxima Centauri b, a twilight world 4\.25 ly from Sol/.test(await page.textContent('#log')), 'the colony is logged by name');
+    check(/First colony: Proxima Centauri b/.test(await page.textContent('#toast')), 'the first colony gets a toast');
+    check((await page.textContent('#next-name')).trim() === 'Proxima Centauri d', 'the next destination moves on');
+    check(/Colonies founded \(1\)/.test(await page.textContent('#founded')), 'the founded list counts the colony');
+    check(/^1$/.test((await page.textContent('#res-colonies')).trim()), 'the header shows 1 colony');
+    await page.keyboard.press('c');
+    check((await st(() => EE.game.state.fleet.queue)) === 1, 'the C key orders a ship');
+    await page.keyboard.press('c');
+    check(/queue is full/.test(await page.textContent('#toast')), 'the C key explains a full queue');
+
+    await st(() => {
+      const g = EE.game.state;
+      for (const id of ['drydocks', 'fleet_logistics', 'autonav', 'standing_orders']) g.techs[id] = true;
+      g.fleet.progress = 0;
+    });
+    await page.waitForSelector('#auto-launch');
+    check(await page.isVisible('#auto-build'), 'automation research adds its switches');
+    await page.waitForFunction(() => EE.game.state.fleet.queue === 5);
+    check(true, 'Standing Orders fill the queue');
+    await page.uncheck('#auto-build');
+    check((await st(() => EE.game.state.fleet.autoBuild)) === false, 'the switch turns Standing Orders off');
+    await page.keyboard.press('4');
+    check(/Colony ships built/.test(await page.textContent('#view')), 'Stats lists the colony ships');
+
+    await st(() => {
+      const g = EE.game.state;
+      g.fleet.founded = EE.data.fleet.goal - 1;
+      g.fleet.ready = 1;
+      g.fleet.queue = 0;
+      EE.ui.show('fleet');
+    });
+    await page.waitForFunction(() => EE.game.state.flags.selfSustaining);
+    check(true, 'the 100th colony is founded (auto-launch)');
+    await page.waitForSelector('#sustained');
+    check(!(await page.isVisible('#tab-fleet')), 'the Fleet tab is removed for good');
+    check((await st(() => EE.game.state.ui.tab)) === 'sol', 'the view returns to Sol');
+    check(/One hundred colonies/.test(await page.textContent('#sustained')), 'the interlude is shown');
+    check(/Self-Sustaining Expansion/.test(await page.textContent('#log')), 'the milestone is logged');
+    check(/Self-Sustaining Expansion/.test(await page.textContent('#toast')), 'the milestone gets a toast');
+    check((await page.textContent('#res-colonies')).trim() === '100', 'the header shows 100 colonies');
+    await page.keyboard.press('c');
+    check((await st(() => EE.game.state.fleet.queue)) === 0, 'the C key does nothing once the fleet stands down');
+    await page.keyboard.press('s');
+    await page.reload();
+    await page.waitForFunction(() => window.EE && EE.game && document.querySelector('#sustained'));
+    check(!(await page.isVisible('#tab-fleet')) && (await st(() => EE.game.state.fleet.founded)) === 100, 'it stays that way after a reload');
+    await page.keyboard.press('3');
+    check(/Time to 100 colonies\s*\d/.test(await page.textContent('#view')), 'Stats shows the time to 100 colonies');
+    check(errors.length === 0, 'no page errors in the colony-ship phase' + (errors.length ? ': ' + errors.join(' | ') : ''));
     await ctx.close();
   }
 
@@ -270,8 +354,12 @@ const seedOnce = (json) => {
 
   // 7. Layout: no sideways scrolling on a phone or beside a chat, with a mid-game save from
   // the pacing bot so every row is filled; optional screenshots.
-  const mid = require('./sim.js').run({ cps: 4, every: 1, hours: 12 / 60 }).state;
+  const sim = require('./sim.js');
+  const mid = sim.run({ cps: 4, every: 1, hours: 12 / 60 }).state;
   mid.lastTick = Date.now();
+  const fleet = sim.run({ cps: 4, every: 1, hours: 40 / 60 }).state;  // about 40 colonies, automation on
+  fleet.lastTick = Date.now();
+  fleet.ui.tab = 'fleet';
   for (const [w, h, name] of [[1280, 800, 'laptop'], [720, 900, 'pane'], [390, 844, 'phone']]) {
     const { ctx, page } = await open(browser, { viewport: { width: w, height: h }, init: seedLocal, arg: JSON.stringify(mid) });
     const wide = () => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
@@ -287,6 +375,14 @@ const seedOnce = (json) => {
       await page.screenshot({ path: path.join(SHOTS, name + '-settings.png'), fullPage: true });
     }
     await ctx.close();
+
+    const f = await open(browser, { viewport: { width: w, height: h }, init: seedLocal, arg: JSON.stringify(fleet) });
+    await f.page.evaluate(() => { document.querySelector('#founded').open = true; });
+    const fw = await f.page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    check(fw <= 0 && await f.page.isVisible('#auto-launch'), name + ' (' + w + ' px): the Fleet tab fits, with its switches');
+    if (SHOTS) await f.page.screenshot({ path: path.join(SHOTS, name + '-fleet.png'), fullPage: true });
+    check(f.errors.length === 0, name + ': no page errors on the Fleet tab' + (f.errors.length ? ': ' + f.errors.join(' | ') : ''));
+    await f.ctx.close();
   }
 
   await browser.close();

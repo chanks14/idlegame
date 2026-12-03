@@ -3,7 +3,7 @@
 (function (EE) {
   'use strict';
 
-  const VERSION = 2;
+  const VERSION = 3;
   const BUY_MODES = ['1', '10', 'max'];
 
   function create(now) {
@@ -19,8 +19,14 @@
       buildings: {}, // building id → number owned
       techs: {},     // technology id → true once researched
       seen: {},      // building id → true once it has been shown
-      flags: { ftl1: false },
-      stats: { mined: 0, minePresses: 0, offlineSeconds: 0, built: 0, ftl1At: 0 },
+      // Colony ships (data/fleet.js): colonies founded, ships on order in the yard (the first is being
+      // built, `progress` seconds in), ships built and waiting to launch, and the automation switches.
+      fleet: { founded: 0, queue: 0, ready: 0, progress: 0, autoLaunch: true, autoBuild: true },
+      flags: { ftl1: false, selfSustaining: false },
+      stats: {
+        mined: 0, minePresses: 0, offlineSeconds: 0, built: 0, ftl1At: 0,
+        shipsBuilt: 0, lyFlown: 0, colony100At: 0,
+      },
       time: { cycle: 0, total: 0 },  // simulated seconds: this Big Bang cycle, all time
       settings: { notation: 'named', autosave: 10, buy: '1' },
       ui: { tab: 'sol' },
@@ -35,6 +41,7 @@
       if (s.ui && s.ui.tab === 'earth') s.ui.tab = 'sol';
       return s;
     },
+    2: (s) => s,  // 0.3.0: colony ships; the new fields start at their defaults
   };
 
   function isObj(v) {
@@ -92,6 +99,15 @@
     if (!EE.format.NOTATIONS.includes(out.settings.notation)) out.settings.notation = 'named';
     if (!EE.config.AUTOSAVE_CHOICES.includes(out.settings.autosave)) out.settings.autosave = 10;
     if (!BUY_MODES.includes(out.settings.buy)) out.settings.buy = '1';
+    const f = out.fleet;
+    const goal = EE.data.fleet.goal;
+    const count = (n, max) => (Number.isInteger(n) ? Math.min(Math.max(n, 0), max) : 0);
+    f.founded = count(f.founded, goal);
+    f.ready = count(f.ready, goal - f.founded);
+    f.queue = count(f.queue, goal - f.founded - f.ready);
+    f.progress = f.queue ? Math.max(0, f.progress) : 0;
+    out.flags.selfSustaining = f.founded >= goal;
+    if (f.founded) out.flags.ftl1 = true;
     out.log = out.log
       .filter((e) => isObj(e) && typeof e.id === 'number' && typeof e.t === 'number' && typeof e.msg === 'string')
       .slice(-EE.config.LOG_LIMIT)

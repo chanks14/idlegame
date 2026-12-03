@@ -40,7 +40,8 @@ exodus-engine/
     format.js           // number, time, % and distance formatting
     data/resources.js   // the three resources and when each appears
     data/constants.js   // real-world astronomy numbers (section 3)
-    data/stars.js       // named nearby stars for the colony-ship phase
+    data/stars.js       // the real colony sites within 20 ly, nearest first (colony-ship phase)
+    data/fleet.js       // colony-ship prices, timings, colony output, the 100-colony milestone
     data/regions.js     // galaxy frontier anchor table
     data/tiers.js       // planet tiers + stage upgrades
     data/sol.js         // Solar System buildings
@@ -104,7 +105,7 @@ Only Garden Worlds are colonizable at the start. Every other tier is unlocked an
 
 There is no population resource. *Colonies* is the core count. A flavor-only "population" stat (colonies × an average) can appear on the Stats page.
 
-**Colony output:** each colony-equivalent produces base `1 materials/s`, `1 energy/s`, `0.1 research/s` *(tune)* × tier yield × global multipliers.
+**Colony output:** each colony produces base `500 materials/s`, `150 energy/s`, `40 research/s` *(tune)* × research multipliers (set in milestone 3, `data/fleet.js`, so that 100 colonies take about an hour). Milestone 4 turns this into a yield per tier for colony-equivalents, which must shrink as counts reach 1e8 and beyond.
 
 ---
 
@@ -115,12 +116,12 @@ There is no population resource. *Colonies* is the core count. A flavor-only "po
 - Buildings with costs that grow ×1.15 per purchase *(tune)*: Lunar Mines, Asteroid Miners, Mars Outpost, Solar Collectors (energy), Research Institutes (research), plus an automation upgrade that replaces clicking.
 - An early research chain leads to **FTL I: "Alcubierre Prototype"**.
 
-### Phase B: Colony ships (active, up to 100 colonies)
-- A colony-ship panel opens: build a ship (materials + energy, short build timer), then **Launch**.
-- Early launches go to **real nearby stars in distance order**, from `data/stars.js`: Alpha Centauri (4.37 ly), Barnard's Star (5.96), Wolf 359 (7.9), Lalande 21185 (8.3), Sirius (8.6), Luyten 726-8 (8.7), Ross 154 (9.7), Ross 248 (10.3), Epsilon Eridani (10.5), Lacaille 9352 (10.7), Ross 128 (11.0), EZ Aquarii (11.1), Procyon (11.4), 61 Cygni (11.4), Struve 2398 (11.5), Groombridge 34 (11.6), DX Cancri (11.8), Epsilon Indi (11.9), Tau Ceti (11.9), GJ 1061 (12.0), YZ Ceti (12.1), Luyten's Star (12.2), Teegarden's Star (12.5), Kapteyn's Star (12.8) and so on. Each one writes a log line ("Colony established: Tau Ceti e").
-- After the named list runs out, use catalog-style designations (e.g. "HIP 12345") for the rest of the first 100.
-- Upgrades here: faster ship build, cheaper ships, ship queue/auto-launch.
-- **At 100 colonies: milestone "Self-Sustaining Expansion."** The colony-ship panel is removed for good and the Expansion engine takes over (Phase C). A log entry and a short text interlude mark the moment.
+### Phase B: Colony ships (active, up to 100 colonies) ✅ built in 0.3.0
+- FTL I opens the **Fleet** tab. **Build** orders a colony ship (paid on order in materials + energy, each ship ×1.015 the last *(tune)*); the yard builds one at a time (20 s *(tune)*). **Launch** sends a ready ship to the next site for energy per light-year of the trip, and founds the colony. Keys `C` and `L`.
+- Launches go to **real colony sites in distance order**, from `data/stars.js`: every star system within 20 ly except brown-dwarf-only ones (79 systems, source and rules in the file's header). A system with confirmed planets gives one site per planet, the potentially habitable ones first; a system without one gives one orbital habitat. Each site's world type (a §3 tier) comes from its orbit and mass. The order starts Proxima Centauri b, Proxima Centauri d, Alpha Centauri, Barnard's Star d…; colony 100 is YZ Canis Minoris (19.5 ly). Each launch writes a log line ("Colony established: Ross 128 b, a twilight world 11 ly from Sol.").
+- The 107 real sites cover all 100 colonies, so no catalog designations were needed.
+- Upgrades (10 technologies after FTL I): cheaper ships, faster builds, a longer queue, cheaper launches, more colony output, then automation: Autonomous Navigation launches ready ships and Standing Orders keeps the queue full, each with an on/off switch.
+- **At 100 colonies: milestone "Self-Sustaining Expansion."** The Fleet tab is removed for good, a log entry, a toast and a short text interlude mark the moment, and the Expansion engine takes over (Phase C, milestone 4).
 
 ### Phase C: Expansion (idle, hours)
 The main loop.
@@ -129,7 +130,7 @@ The main loop.
 
 | Radius | Region (displayed) | Reachable systems |
 |---|---|---|
-| 15 ly | Solar Neighborhood | ~60 |
+| 20 ly | Solar Neighborhood | ~80 (the 79 systems of `data/stars.js`, all held at 100 colonies) |
 | 50 ly | Local Bubble interior | ~2,000 |
 | 500 ly | Gould Belt | ~2e6 |
 | 3,000 ly | Orion Arm | ~7.5e7 |
@@ -279,7 +280,7 @@ Each gives a small permanent multiplier (e.g. +1% to all production, multiplicat
 - **Cloud save** (claude.ai only): written every 60 s while visible and when hidden. On load, a cloud save newer than the local one wins, with its offline time simulated.
 - **Export/import:** `EXODUS:` + base64-encoded JSON, with copy and paste buttons. Validated before applying. The replaced game goes to a backup slot with a Restore button; Erase progress needs RESET typed.
 - **Stats page:** colonies per tier, galaxies held, waves, % of universe, lifetime totals, time played (this cycle / total), jumps, Big Bangs, fastest jump.
-- **Buy max / hotkeys:** buy-1 / buy-10 / buy-max toggle. Keys: `M` mine, `1–9` switch tabs, `B` buy the most of every structure ("Max all"; there is no selected item in a text UI), `J` jump (with confirm), `S` save.
+- **Buy max / hotkeys:** buy-1 / buy-10 / buy-max toggle. Keys: `M` mine, `1–9` switch tabs, `B` buy the most of every structure ("Max all"; there is no selected item in a text UI), `C` build a colony ship and `L` launch (until 100 colonies), `J` jump (with confirm), `S` save.
 - **Settings:** notation, autosave interval, confirm dialogs on/off, hard reset (typed confirm).
 
 ---
@@ -290,7 +291,7 @@ Each milestone should be playable and committed before moving on.
 
 1. ✅ **Skeleton:** namespace, state, fixed-step loop, save/load and export/import, `format.js` with unit tests (a small `tools/test.js` in Node). *Done when:* a counter ticks, survives a reload, and exports/imports. Also built: cloud saves, backups, offline catch-up (12 h cap), the Mine button and M/S/1–9 keys, and `tools/smoke.js`.
 2. ✅ **Sol phase:** Mine button, Sol buildings with growing costs, buy-max, first research chain up to FTL I. *Done when:* FTL I can be reached in about 10–30 min of play. Built: 8 structures, 19 technologies, buy modes ×1/×10/Max, Max all (B key), Research tab, and the pacing bot `tools/sim.js` (FTL I at about 22 min active, 45 min checking in every 5 min).
-3. **Colony ships:** build and launch, the named-star list, log, upgrades, the 100-colony milestone that removes the panel.
+3. ✅ **Colony ships:** build and launch, the named-star list, log, upgrades, the 100-colony milestone that removes the panel. Built: the Fleet tab (shipyard, dock, next sites, colonies founded), 107 real sites within 20 ly, 10 fleet technologies with launch and build automation, the Self-Sustaining Expansion interlude, save version 3, and the sim played to 100 colonies (about 60 min active, 90 min checking in every 5 min).
 4. **Expansion engine:** anchor tables and interpolation, tiers, capacity, logistic growth, Expansion tab. Extend `tools/sim.js` (written in milestone 2 for the Sol phase) to the galaxy.
 5. **Research tree:** all branches, tier stages I–IV, repeatables, infrastructure repeatables, data-driven rendering.
 6. **Intergalactic Jumps:** galaxy waves, the jump cost formula, branching factor, Ark Cores and Ark tree, structure milestones, Intergalactic tab. No reset logic is needed here.

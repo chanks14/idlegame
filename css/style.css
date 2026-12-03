@@ -33,6 +33,7 @@ h1{font-size:32px;line-height:1.05;letter-spacing:-.02em;font-weight:500}
 .tab:hover{color:var(--ink)}
 .tab[aria-selected=true]{color:var(--ink);border-bottom-color:var(--blue)}
 .dot{width:7px;height:7px;margin-left:-4px;border-radius:50%;background:var(--blue)}
+@media(max-width:520px){.tab{padding:0 10px}.tab:first-child{margin-left:-10px}.tab kbd{display:none}}
 
 .main{flex:1;display:grid;grid-template-columns:minmax(0,1fr);gap:28px;width:100%;max-width:1240px;margin:0 auto;padding:32px var(--gut)}
 @media(min-width:900px){.main{grid-template-columns:minmax(0,1fr) minmax(260px,340px);gap:48px}}
@@ -110,6 +111,13 @@ textarea{resize:vertical;font:13px/1.5 ui-monospace,"SF Mono",Menlo,Consolas,mon
 .done ul{list-style:none;margin:4px 0 0;padding:0;display:grid;gap:10px}
 .done li{display:grid;gap:2px}
 .done li .dim{font-size:14px}
+.sites{table-layout:fixed}
+.sites th{width:48%;color:var(--ink)}
+.sites td.kind{width:32%;text-align:left;color:var(--dim);padding-right:16px}
+.done .sites{margin-top:4px}
+.checks{gap:4px 28px}
+.check{display:flex;align-items:center;gap:10px;min-height:44px;cursor:pointer}
+.check input{width:20px;height:20px;min-height:0;margin:0;padding:0;accent-color:var(--blue);cursor:pointer}
 
 .scroll{overflow-x:auto}
 .stats{border-collapse:collapse;width:100%;max-width:640px}

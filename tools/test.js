@@ -6,7 +6,8 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 
 const JS = path.join(__dirname, '..', 'js');
-for (const f of ['namespace', 'config', 'data/resources', 'data/sol', 'data/research', 'format', 'state', 'engine', 'save']) {
+for (const f of ['namespace', 'config', 'data/resources', 'data/sol', 'data/research', 'data/tiers', 'data/stars', 'data/fleet',
+  'format', 'state', 'engine', 'save']) {
   require(path.join(JS, f + '.js'));
 }
 const EE = globalThis.EE;
@@ -174,7 +175,8 @@ test('data: every reference points at something that exists', () => {
     for (const n of t.needs || []) assert.ok(techs.has(n), t.id + ' needs ' + n);
     for (const r of Object.keys(t.cost)) assert.ok(resources.has(r), t.id + ': ' + r);
     for (const e of t.effects) {
-      assert.ok(['unlock', 'mult', 'mine', 'minePct', 'autoMine', 'flag'].includes(e.type), t.id + ': ' + e.type);
+      const known = ['unlock', 'mult', 'mine', 'minePct', 'autoMine', 'flag', 'colony', 'hull', 'build', 'launch', 'queue', 'autoLaunch', 'autoBuild'];
+      assert.ok(known.includes(e.type), t.id + ': ' + e.type);
       if (e.building) assert.ok(buildings.has(e.building), t.id + ' names ' + e.building);
       if (e.resource) assert.ok(resources.has(e.resource), t.id + ' names ' + e.resource);
     }
@@ -194,6 +196,26 @@ test('data: every reference points at something that exists', () => {
     if (t.cost.energy) assert.ok(t.id === 'orbital_solar' || all.has('orbital_solar'), t.id + ' costs energy before solar power');
   }
   assert.ok(before('ftl1').has('exotic_matter'));
+  for (const t of techs.values()) {
+    const fleetEffect = t.effects.some((e) => !['unlock', 'mult', 'mine', 'minePct', 'autoMine', 'flag'].includes(e.type));
+    if (fleetEffect) assert.ok(before(t.id).has('ftl1'), t.id + ' changes colony ships, so it comes after FTL I');
+  }
+
+  // Colony sites: enough for the goal, nearest first, all within FTL I's reach, each with a real tier.
+  const tiers = new Set(EE.data.tiers.map((t) => t.id));
+  assert.equal(tiers.size, EE.data.tiers.length, 'tier ids are unique');
+  const sites = EE.data.stars;
+  const FL = EE.data.fleet;
+  assert.ok(sites.length >= FL.goal, sites.length + ' sites for ' + FL.goal + ' colonies');
+  assert.equal(new Set(sites.map((x) => x.name)).size, sites.length, 'site names are unique');
+  sites.forEach((x, i) => {
+    assert.ok(tiers.has(x.type), x.name + ': ' + x.type);
+    assert.ok(x.ly > 4 && x.ly <= FL.reach, x.name + ' at ' + x.ly + ' ly');
+    assert.ok(x.star && x.name, 'site ' + i + ' has its texts');
+    if (i) assert.ok(x.ly >= sites[i - 1].ly, x.name + ' comes after ' + sites[i - 1].name);
+  });
+  assert.equal(sites[0].name, 'Proxima Centauri b');
+  for (const r of Object.keys(FL.hull).concat(Object.keys(FL.colony))) assert.ok(resources.has(r), 'fleet: ' + r);
 });
 
 test('engine: costs grow per purchase, and Max buys exactly what is affordable', () => {
@@ -288,13 +310,129 @@ test('engine: research effects, prerequisites and the FTL I flag', () => {
   E.research(s, 'quantum', 0);
   assert.ok(Math.abs(E.production(s).research - research * 6) < 1e-9);
 
-  for (const t of EE.data.research) if (t.id !== 'ftl1') s.techs[t.id] = true;
+  for (const t of EE.data.research.slice(0, EE.data.research.findIndex((x) => x.id === 'ftl1'))) s.techs[t.id] = true;
   s.time.cycle = 1234;
   assert.equal(s.flags.ftl1, false);
   assert.equal(E.research(s, 'ftl1', 0), true);
   assert.equal(s.flags.ftl1, true);
   assert.equal(s.stats.ftl1At, 1234);
   assert.ok(/FTL I is complete/.test(s.log[s.log.length - 1].msg));
+});
+
+// A game just past FTL I with plenty of everything.
+function atFtl1() {
+  const s = EE.state.create(0);
+  for (const t of EE.data.research.slice(0, EE.data.research.findIndex((x) => x.id === 'ftl1') + 1)) s.techs[t.id] = true;
+  s.flags.ftl1 = true;
+  for (const r of EE.data.resourceIds) s.resources[r] = 1e12;
+  return s;
+}
+
+test('engine: colony ships are ordered, built, launched and found colonies', () => {
+  const E = EE.engine;
+  const FL = EE.data.fleet;
+  const closed = EE.state.create(0);
+  closed.resources.materials = closed.resources.energy = 1e12;
+  assert.equal(E.fleetOpen(closed), false);
+  assert.equal(E.orderShip(closed), false, 'no colony ships before FTL I');
+
+  const s = atFtl1();
+  const sol = E.production(s);
+  assert.deepEqual(E.hullCost(s), FL.hull);
+  assert.equal(E.orderShip(s), true);
+  assert.equal(s.resources.materials, 1e12 - FL.hull.materials);
+  assert.equal(s.fleet.queue, 1);
+  assert.equal(E.orderBlock(s), 'full', 'the yard takes one order before research');
+  assert.equal(E.orderShip(s), false);
+  assert.ok(Math.abs(E.hullCost(s).materials - FL.hull.materials * FL.growth) < 1e-6, 'each ship costs more');
+  assert.equal(E.canLaunch(s), false, 'nothing ready yet');
+
+  E.tick(s, FL.buildSeconds - 1);
+  assert.equal(s.fleet.ready, 0);
+  assert.equal(s.fleet.progress, FL.buildSeconds - 1);
+  E.tick(s, 1);
+  assert.equal(s.fleet.ready, 1);
+  assert.equal(s.fleet.queue, 0);
+  assert.equal(s.stats.shipsBuilt, 1);
+
+  const energy = s.resources.energy;
+  const site = E.launch(s, 7);
+  assert.equal(site.name, 'Proxima Centauri b');
+  assert.equal(s.fleet.founded, 1);
+  assert.equal(s.fleet.ready, 0);
+  assert.ok(Math.abs(energy - s.resources.energy - FL.launchPerLy * site.ly) < 1e-3, 'launch energy grows with distance');
+  assert.equal(s.stats.lyFlown, site.ly);
+  assert.equal(s.log[s.log.length - 1].msg, 'Colony established: Proxima Centauri b, a twilight world 4.25 ly from Sol.');
+  assert.equal(s.log[s.log.length - 1].t, 7);
+  const now = E.production(s);
+  const each = E.colonyOutput(E.mods(s));
+  assert.equal(each.research, FL.colony.research * 2, 'Quantum Computing doubles colony research too');
+  for (const r of ['energy', 'research']) assert.ok(Math.abs(now[r] - sol[r] - each[r]) < 1e-6, 'one colony adds its output: ' + r);
+  // Plasma Cutting pays 5% of materials income per press and Autonomous Mining presses 5 times a second.
+  assert.ok(Math.abs(now.materials - sol.materials - each.materials * 1.25) < 1e-6, 'colony materials feed the Mine');
+  assert.equal(E.nextSite(s).name, EE.data.stars[1].name);
+  assert.equal(E.launch(s), null, 'no ship left to launch');
+});
+
+test('engine: colony-ship research and automation', () => {
+  const E = EE.engine;
+  const FL = EE.data.fleet;
+  const s = atFtl1();
+  for (const id of ['modular_hulls', 'drydocks', 'fleet_logistics', 'thin_shell', 'seed_factories']) assert.equal(E.research(s, id, 0), true, id);
+  const m = E.mods(s);
+  assert.equal(E.hullCost(s, m).materials, FL.hull.materials * 0.5);
+  assert.equal(E.buildTime(s, m), FL.buildSeconds * 0.5);
+  assert.equal(m.queue, FL.queue + 4);
+  assert.equal(E.launchCost(s, m).energy, FL.launchPerLy * EE.data.stars[0].ly * 0.5);
+  assert.equal(E.colonyOutput(m).materials, FL.colony.materials * 2);
+  for (let i = 0; i < 5; i++) assert.equal(E.orderShip(s), true);
+  assert.equal(E.orderBlock(s, m), 'full');
+
+  // Research that shortens building finishes a ship that is already past the new time.
+  const t = atFtl1();
+  E.orderShip(t);
+  E.tick(t, 15);
+  E.research(t, 'drydocks', 0);
+  E.tick(t, 0.05);
+  assert.equal(t.fleet.ready, 1, 'a 15 s old build finishes once ships take 10 s');
+
+  // Automation runs inside the tick, also over long catch-up steps.
+  const a = atFtl1();
+  for (const id of ['drydocks', 'fleet_logistics', 'autonav', 'standing_orders']) E.research(a, id, 0);
+  a.fleet.autoBuild = false;
+  E.tick(a, 1);
+  assert.equal(a.fleet.queue, 0, 'switched off: no orders');
+  a.fleet.autoBuild = true;
+  E.tick(a, 0.05);
+  assert.equal(a.fleet.queue, 5, 'switched on: the queue fills');
+  E.advance(a, 3600, 50);
+  assert.equal(a.fleet.founded, FL.goal, 'automation founds every colony');
+  assert.equal(a.flags.selfSustaining, true);
+  assert.ok(a.stats.colony100At > 0);
+  assert.equal(a.fleet.queue + a.fleet.ready, 0, 'no ship is left over');
+  assert.equal(a.stats.shipsBuilt, FL.goal);
+  assert.equal(a.log[a.log.length - 1].msg, FL.milestoneLog);
+  assert.equal(E.fleetOpen(a), false, 'the fleet stands down');
+  assert.equal(E.orderShip(a), false);
+  const after = E.production(a).research;
+  assert.ok(after >= FL.goal * FL.colony.research, 'the colonies keep producing');
+});
+
+test('engine: the yard never builds more ships than colonies remain', () => {
+  const E = EE.engine;
+  const s = atFtl1();
+  s.fleet.founded = EE.data.fleet.goal - 2;
+  s.fleet.ready = 1;
+  assert.equal(E.orderShip(s), true);
+  assert.equal(E.orderBlock(s), 'enough');
+  E.tick(s, EE.data.fleet.buildSeconds);
+  assert.equal(s.fleet.ready, 2);
+  assert.ok(E.launch(s, 0));
+  assert.equal(s.flags.selfSustaining, false);
+  assert.ok(E.launch(s, 0));
+  assert.equal(s.fleet.founded, EE.data.fleet.goal);
+  assert.equal(s.flags.selfSustaining, true);
+  assert.equal(E.nextSite(s), null);
 });
 
 test('engine: Max all spends greedily and never overspends', () => {
@@ -313,6 +451,30 @@ test('engine: Max all spends greedily and never overspends', () => {
     assert.equal(E.canPay(s.resources, E.costOf(def, s.buildings[def.id] || 0, 1)), false, def.id + ' is still affordable');
   }
   assert.equal(E.buyAll(s, 0), 0);
+});
+
+test('state: version 2 saves upgrade, and fleet data is repaired', () => {
+  const v2 = {
+    version: 2, created: 5, lastTick: 10, resources: { materials: 50, energy: 7, research: 3 },
+    buildings: { drones: 4 }, techs: { drill_heads: true }, flags: { ftl1: true }, stats: { ftl1At: 1300 },
+  };
+  const s = EE.state.normalize(JSON.parse(JSON.stringify(v2)), 99);
+  assert.equal(s.version, EE.state.VERSION);
+  assert.deepEqual(s.fleet, EE.state.create(0).fleet);
+  assert.equal(s.flags.ftl1, true);
+  assert.equal(s.flags.selfSustaining, false);
+  assert.equal(s.stats.ftl1At, 1300);
+  assert.equal(s.stats.shipsBuilt, 0);
+
+  const goal = EE.data.fleet.goal;
+  const fix = (fleet) => EE.state.normalize(Object.assign(EE.state.create(0), { fleet }), 0).fleet;
+  assert.deepEqual(fix({ founded: 150, ready: 3, queue: 2, progress: 5 }), { founded: goal, ready: 0, queue: 0, progress: 0, autoLaunch: true, autoBuild: true });
+  assert.deepEqual(fix({ founded: 97, ready: 2, queue: 4, progress: 3 }), { founded: 97, ready: 2, queue: 1, progress: 3, autoLaunch: true, autoBuild: true });
+  assert.deepEqual(fix({ founded: -4, ready: 1.5, queue: 'x', progress: 8, autoLaunch: false }),
+    { founded: 0, ready: 0, queue: 0, progress: 0, autoLaunch: false, autoBuild: true });
+  const done = EE.state.normalize(Object.assign(EE.state.create(0), { fleet: { founded: goal } }), 0);
+  assert.equal(done.flags.selfSustaining, true);
+  assert.equal(done.flags.ftl1, true);
 });
 
 test('state: version 1 saves upgrade, and bad structure data is dropped', () => {
@@ -341,12 +503,15 @@ test('state: version 1 saves upgrade, and bad structure data is dropped', () => 
   assert.equal(t.settings.buy, '1');
 });
 
-test('sim: FTL I takes 10 to 30 minutes of active play', () => {
+test('sim: FTL I takes 10 to 30 minutes of active play, 100 colonies about an hour', () => {
   const sim = require('./sim.js');
-  const active = sim.run({ cps: 4, every: 1, hours: 1 });
-  assert.ok(active.ftl1At >= 600 && active.ftl1At <= 1800, 'active: ' + active.ftl1At + ' s');
-  const idle = sim.run({ cps: 0, every: 300, hours: 2 });
-  assert.ok(idle.ftl1At > active.ftl1At && idle.ftl1At <= 3600, 'idle: ' + idle.ftl1At + ' s');
+  const active = sim.run({ cps: 4, every: 1, hours: 2 });
+  assert.ok(active.ftl1At >= 600 && active.ftl1At <= 1800, 'active FTL I: ' + active.ftl1At + ' s');
+  assert.ok(active.colony100At >= 45 * 60 && active.colony100At <= 75 * 60, 'active 100 colonies: ' + active.colony100At + ' s');
+  assert.equal(active.colonyAt.length, EE.data.fleet.goal);
+  const idle = sim.run({ cps: 0, every: 300, hours: 3 });
+  assert.ok(idle.ftl1At > active.ftl1At && idle.ftl1At <= 3600, 'idle FTL I: ' + idle.ftl1At + ' s');
+  assert.ok(idle.colony100At > active.colony100At && idle.colony100At <= 2 * 3600, 'idle 100 colonies: ' + idle.colony100At + ' s');
 });
 
 test('save: export strings round trip, including non-ASCII text', () => {

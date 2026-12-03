@@ -21,7 +21,11 @@
 
   // ----- multipliers from research -----
   function mods(s) {
-    const m = { building: {}, resource: { materials: 1, energy: 1, research: 1 }, mine: 1, minePct: 0, autoMine: 0 };
+    const m = {
+      building: {}, resource: { materials: 1, energy: 1, research: 1 }, mine: 1, minePct: 0, autoMine: 0,
+      colony: { materials: 1, energy: 1, research: 1 },
+      hull: 1, build: 1, launch: 1, queue: EE.data.fleet.queue, autoLaunch: false, autoBuild: false,
+    };
     for (const t of EE.data.research) {
       if (!s.techs[t.id]) continue;
       for (const e of t.effects) {
@@ -30,6 +34,10 @@
         else if (e.type === 'mine') m.mine *= e.x;
         else if (e.type === 'minePct') m.minePct += e.pct;
         else if (e.type === 'autoMine') m.autoMine += e.perSecond;
+        else if (e.type === 'colony') for (const r of e.resource ? [e.resource] : EE.data.resourceIds) m.colony[r] *= e.x;
+        else if (e.type === 'hull' || e.type === 'build' || e.type === 'launch') m[e.type] *= e.x;
+        else if (e.type === 'queue') m.queue += e.add;
+        else if (e.type === 'autoLaunch' || e.type === 'autoBuild') m[e.type] = true;
       }
     }
     return m;
@@ -39,6 +47,14 @@
   function unitOutput(def, m) {
     const out = {};
     for (const r of Object.keys(def.makes)) out[r] = def.makes[r] * (m.building[def.id] || 1) * m.resource[r];
+    return out;
+  }
+
+  // Output of one colony per second, with multipliers.
+  function colonyOutput(m) {
+    const out = {};
+    const base = EE.data.fleet.colony;
+    for (const r of Object.keys(base)) out[r] = base[r] * m.colony[r] * m.resource[r];
     return out;
   }
 
@@ -52,6 +68,10 @@
       const each = unitOutput(def, m);
       for (const r of Object.keys(each)) prod[r] += n * each[r];
     }
+    if (s.fleet.founded) {
+      const each = colonyOutput(m);
+      for (const r of Object.keys(each)) prod[r] += s.fleet.founded * each[r];
+    }
     const press = EE.data.sol.mine.materials * m.mine * m.resource.materials + m.minePct * prod.materials;
     const auto = m.autoMine * press;
     prod.materials += auto;
@@ -63,18 +83,20 @@
   }
 
   function tick(s, dt) {
-    const p = production(s);
+    const r = rates(s);
     for (const id of EE.data.resourceIds) {
-      const gain = p[id] * dt;
+      const gain = r.prod[id] * dt;
       s.resources[id] += gain;
       s.lifetime[id] += gain;
     }
     s.time.cycle += dt;
     s.time.total += dt;
+    fleetTick(s, dt, r.mods);
   }
 
   // Simulates `seconds` in at most `maxSteps` equal steps. Production only changes when the
-  // player buys something, so long steps are exact here; later phases use closed forms.
+  // player buys something or a colony is founded, so long steps are close; later phases use
+  // closed forms.
   function advance(s, seconds, maxSteps) {
     if (!(seconds > 0)) return 0;
     const cap = maxSteps || C.MAX_CATCHUP_STEPS;
@@ -243,11 +265,117 @@
     return true;
   }
 
+  // ----- colony ships (data/fleet.js) -----
+  // A ship is paid for when it is ordered, waits in the yard's queue while it is built (one at a
+  // time), then waits as ready until it is launched to the next site in data/stars.js.
+  function fleetOpen(s) {
+    return !!s.flags.ftl1 && !s.flags.selfSustaining;
+  }
+
+  function shipsOrdered(s) {
+    return s.fleet.founded + s.fleet.ready + s.fleet.queue;
+  }
+
+  function hullCost(s, m) {
+    const F = EE.data.fleet;
+    const k = Math.pow(F.growth, shipsOrdered(s)) * (m || mods(s)).hull;
+    const out = {};
+    for (const r of Object.keys(F.hull)) out[r] = F.hull[r] * k;
+    return out;
+  }
+
+  function buildTime(s, m) {
+    return EE.data.fleet.buildSeconds * (m || mods(s)).build;
+  }
+
+  // The site the next launch goes to (null once every colony is founded).
+  function nextSite(s) {
+    return s.fleet.founded < EE.data.fleet.goal ? EE.data.stars[s.fleet.founded] : null;
+  }
+
+  function launchCost(s, m) {
+    const site = nextSite(s);
+    return { energy: site ? EE.data.fleet.launchPerLy * site.ly * (m || mods(s)).launch : 0 };
+  }
+
+  // Why the yard cannot take an order right now ('' when it can, apart from the price).
+  function orderBlock(s, m) {
+    if (!fleetOpen(s)) return 'closed';
+    if (shipsOrdered(s) >= EE.data.fleet.goal) return 'enough';
+    if (s.fleet.queue >= (m || mods(s)).queue) return 'full';
+    return '';
+  }
+
+  function canOrder(s, m) {
+    const mm = m || mods(s);
+    return !orderBlock(s, mm) && canPay(s.resources, hullCost(s, mm));
+  }
+
+  function orderShip(s) {
+    const m = mods(s);
+    if (!canOrder(s, m)) return false;
+    pay(s, hullCost(s, m));
+    s.fleet.queue += 1;
+    return true;
+  }
+
+  function canLaunch(s, m) {
+    return fleetOpen(s) && s.fleet.ready > 0 && canPay(s.resources, launchCost(s, m));
+  }
+
+  function tierOf(id) {
+    return EE.data.tiers.find((t) => t.id === id);
+  }
+
+  // Launches a ready ship and founds the colony. Returns the site, or null.
+  function launch(s, now, m) {
+    const mm = m || mods(s);
+    if (!canLaunch(s, mm)) return null;
+    const site = nextSite(s);
+    pay(s, launchCost(s, mm));
+    s.fleet.ready -= 1;
+    s.fleet.founded += 1;
+    s.stats.lyFlown += site.ly;
+    const kind = tierOf(site.type).one;
+    EE.state.log(s, 'Colony established: ' + site.name + ', ' + (/^[aeiou]/.test(kind) ? 'an ' : 'a ') + kind + ' ' +
+      EE.format.distance(site.ly) + ' from Sol.', now);
+    if (s.fleet.founded >= EE.data.fleet.goal) {
+      s.flags.selfSustaining = true;
+      s.stats.colony100At = Math.max(s.time.cycle, 1e-9);
+      s.fleet.progress = 0;
+      EE.state.log(s, EE.data.fleet.milestoneLog, now);
+    }
+    return site;
+  }
+
+  // The yard works through its queue; automation research launches and reorders by itself.
+  // Long steps (catch-up) are cut at each finished ship, so automation keeps up offline.
+  function fleetTick(s, dt, m) {
+    if (!fleetOpen(s)) return;
+    const f = s.fleet;
+    const T = buildTime(s, m);
+    let left = dt;
+    for (;;) {
+      if (m.autoLaunch && f.autoLaunch) while (launch(s, undefined, m));
+      if (m.autoBuild && f.autoBuild) while (canOrder(s, m)) orderShip(s);
+      if (!fleetOpen(s)) return;
+      if (!f.queue) { f.progress = 0; return; }
+      const need = Math.max(0, T - f.progress);  // research can shorten a build already under way
+      if (left < need) { f.progress += left; return; }
+      left -= need;
+      f.progress = 0;
+      f.queue -= 1;
+      f.ready += 1;
+      s.stats.shipsBuilt += 1;
+    }
+  }
+
   EE.engine = {
     building,
     tech,
     mods,
     unitOutput,
+    colonyOutput,
     rates,
     production,
     tick,
@@ -267,5 +395,17 @@
     techAvailable,
     canResearch,
     research,
+    fleetOpen,
+    shipsOrdered,
+    hullCost,
+    buildTime,
+    nextSite,
+    launchCost,
+    orderBlock,
+    canOrder,
+    orderShip,
+    canLaunch,
+    launch,
+    tierOf,
   };
 })(globalThis.EE);
