@@ -10,7 +10,7 @@
 //   habitat   artificial, built from asteroid belts (game value)
 // stages: what a colony of this kind is at each stage of terraforming, and its yield: the share of a
 // full colony's output (data/galaxy.js) it makes. The colony fleet settled every kind but garden
-// worlds at stage I; research raises the stage (a later milestone).
+// worlds at stage I; Planetology research raises the stage (data/research.js).
 (function (EE) {
   'use strict';
   const stages = (a, b, c, d) => [

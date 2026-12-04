@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 
 const JS = path.join(__dirname, '..', 'js');
-for (const f of ['namespace', 'config', 'data/resources', 'data/sol', 'data/research', 'data/tiers', 'data/stars', 'data/fleet', 'data/galaxy',
+for (const f of ['namespace', 'config', 'data/resources', 'data/sol', 'data/tiers', 'data/research', 'data/stars', 'data/fleet', 'data/galaxy', 'data/infrastructure',
   'format', 'state', 'engine', 'save']) {
   require(path.join(JS, f + '.js'));
 }
@@ -164,6 +164,7 @@ test('engine: ticks, bulk simulation, offline cap, mining', () => {
 
 test('data: every reference points at something that exists', () => {
   const buildings = new Map(EE.data.sol.buildings.map((b) => [b.id, b]));
+  const infra = new Map(EE.data.infrastructure.map((d) => [d.id, d]));
   const techs = new Map(EE.data.research.map((t) => [t.id, t]));
   assert.equal(buildings.size, EE.data.sol.buildings.length, 'building ids are unique');
   assert.equal(techs.size, EE.data.research.length, 'technology ids are unique');
@@ -182,10 +183,16 @@ test('data: every reference points at something that exists', () => {
     for (const r of Object.keys(t.cost)) assert.ok(resources.has(r), t.id + ': ' + r);
     for (const e of t.effects) {
       const known = ['unlock', 'mult', 'mine', 'minePct', 'autoMine', 'flag', 'colony', 'hull', 'build', 'launch', 'queue', 'autoLaunch',
-        'autoBuild', 'frontier'];
+        'autoBuild', 'frontier', 'range', 'stage', 'growth'];
       assert.ok(known.includes(e.type), t.id + ': ' + e.type);
-      if (e.building) assert.ok(buildings.has(e.building), t.id + ' names ' + e.building);
+      if (e.building) assert.ok(buildings.has(e.building) || (e.type === 'unlock' && infra.has(e.building)), t.id + ' names ' + e.building);
       if (e.resource) assert.ok(resources.has(e.resource), t.id + ' names ' + e.resource);
+      if (e.type === 'stage') {
+        const tier = EE.data.tiers.find((x) => x.id === e.tier);
+        assert.ok(tier && e.stage >= 2 && e.stage <= tier.stages.length, t.id + ' raises ' + e.tier + ' to stage ' + e.stage);
+      }
+      // Shares that add up per level belong to repeatable research.
+      if (e.type !== 'minePct') assert.equal(e.pct !== undefined, !!t.repeat, t.id + ': ' + e.type + ' pct only on repeatable research');
       if (e.type === 'flag') assert.ok(flags.includes(e.id), t.id + ' sets the flag ' + e.id);
       // Each drive reaches a region of the anchor table, so the log can name it.
       if (e.type === 'frontier') assert.ok(R.some((x) => x.ly === e.ly), t.id + ' reaches ' + e.ly + ' ly, a region');
@@ -207,8 +214,42 @@ test('data: every reference points at something that exists', () => {
   }
   assert.ok(before('ftl1').has('exotic_matter'));
   for (const t of techs.values()) {
-    const fleetEffect = t.effects.some((e) => !['unlock', 'mult', 'mine', 'minePct', 'autoMine', 'flag', 'frontier'].includes(e.type));
+    const fleetEffect = t.effects.some((e) => ['colony', 'hull', 'build', 'launch', 'queue', 'autoLaunch', 'autoBuild'].includes(e.type));
     if (fleetEffect) assert.ok(before(t.id).has('ftl1'), t.id + ' changes colony ships, so it comes after FTL I');
+    const galaxyEffect = t.effects.some((e) => ['range', 'stage', 'growth'].includes(e.type));
+    if (galaxyEffect || t.repeat) assert.ok(before(t.id).has('ftl2'), t.id + ' changes the expansion, so it comes after FTL II');
+  }
+
+  // Branches: every technology belongs to one.
+  const branches = new Set(EE.data.branches.map((x) => x.id));
+  assert.equal(branches.size, EE.data.branches.length, 'branch ids are unique');
+  for (const br of EE.data.branches) assert.ok(br.name && br.about, br.id + ' has its texts');
+  for (const t of techs.values()) assert.ok(branches.has(t.branch), t.id + ' has a branch');
+  // Repeatable research: each level costs more, and adds a share.
+  for (const t of techs.values()) {
+    if (!t.repeat) continue;
+    assert.ok(t.repeat.cost > 1, t.id + ' costs more each level');
+    assert.ok(t.repeat.max === undefined || (Number.isInteger(t.repeat.max) && t.repeat.max > 0), t.id + ' max');
+    assert.ok(t.effects.length && t.effects.every((e) => e.pct > 0), t.id + ' adds a share per level');
+  }
+  // Terraforming: one technology for each stage of each kind of world, each after the stage before.
+  const stageTech = (tier, n) => [...techs.values()].filter((t) => t.effects.some((e) => e.type === 'stage' && e.tier === tier && e.stage === n));
+  for (const tier of EE.data.tiers) {
+    for (let n = 2; n <= tier.stages.length; n++) {
+      const by = stageTech(tier.id, n);
+      assert.equal(by.length, 1, tier.id + ' stage ' + n + ' has one technology');
+      if (n > 2) assert.ok(before(by[0].id).has(stageTech(tier.id, n - 1)[0].id), tier.id + ' stage ' + n + ' comes after stage ' + (n - 1));
+    }
+  }
+  // Infrastructure: unlocked by research, priced like structures, each piece adds growth.
+  assert.equal(infra.size, EE.data.infrastructure.length, 'infrastructure ids are unique');
+  for (const d of infra.values()) {
+    assert.ok(!buildings.has(d.id), d.id + ' has an id of its own');
+    assert.ok(techs.has(d.requires) && techs.get(d.requires).effects.some((e) => e.type === 'unlock' && e.building === d.id),
+      d.id + ' is unlocked by ' + d.requires);
+    assert.ok(Object.keys(d.cost).every((r) => resources.has(r)) && d.costGrowth > 1, d.id + ' has a price that grows');
+    assert.ok(d.effects.length && d.effects.every((e) => e.type === 'growth' && e.pct > 0), d.id + ' adds growth');
+    assert.ok(d.name && d.plural && d.where && d.about && d.first, d.id + ' has its texts');
   }
   // The drives: each reaches further than every drive it needs, and the last reaches the whole galaxy.
   const reach = (t) => Math.max(0, ...t.effects.filter((e) => e.type === 'frontier').map((e) => e.ly));
@@ -607,6 +648,110 @@ test('engine: FTL drives move the frontier after the hundredth colony', () => {
   assert.ok(Math.abs(all / E.galaxyRoom(s) - 1) < 1e-12, 'the frontier holds the whole galaxy');
 });
 
+test('engine: terraforming stages raise what each kind of world makes', () => {
+  const E = EE.engine;
+  const s = atHundred();
+  for (const r of EE.data.resourceIds) s.resources[r] = 1e30;
+  const hab = E.tierOf('habitat');
+  assert.equal(E.stageOf(hab, E.mods(s)), 1);
+  assert.equal(E.yieldOf(hab, E.mods(s)), 0.1);
+  assert.ok(E.research(s, 'ftl2', 0));
+  assert.equal(E.canResearch(s, 'habitat_2'), false, 'needs Planetary Engineering');
+  assert.ok(E.research(s, 'planetary_engineering', 0));
+  const research = E.production(s).research;
+  const ce = E.colonyEquivalents(s);
+  assert.ok(E.research(s, 'habitat_2', 0));
+  const m = E.mods(s);
+  assert.equal(E.stageOf(hab, m), 2);
+  assert.equal(E.yieldOf(hab, m), 0.35);
+  const n = E.colonyCounts(s).habitat;
+  assert.ok(Math.abs(E.colonyEquivalents(s, m) - ce - n * 0.25) < 1e-9, 'every habitat makes 35% of a full colony');
+  assert.ok(Math.abs(E.production(s).research - research - n * 0.25 * E.colonyOutput(m).research) < 1e-6);
+  assert.equal(E.canResearch(s, 'habitat_3'), false, 'stage III needs Climate Engineering');
+  for (const id of ['ftl3', 'ftl4', 'climate_engineering', 'habitat_3', 'ftl5', 'ftl6', 'biosphere_engineering', 'habitat_4']) {
+    assert.ok(E.research(s, id, 0), id);
+  }
+  const late = E.mods(s);
+  assert.equal(E.yieldOf(hab, late), 1, 'Garden Rings make what an Earth-like world does');
+  assert.equal(E.yieldOf(E.tierOf('ice'), late), 0.1, 'each kind of world has its own stages');
+  assert.equal(E.stageOf(E.tierOf('garden'), late), 1);
+});
+
+test('engine: repeatable research gains levels at rising prices, up to its maximum', () => {
+  const E = EE.engine;
+  const s = atHundred();
+  for (const r of EE.data.resourceIds) s.resources[r] = 1e30;
+  const de = E.tech('drive_efficiency');
+  assert.equal(E.techAvailable(s, de), false, 'it comes with FTL II');
+  E.research(s, 'ftl2', 0);
+  assert.equal(E.techAvailable(s, de), true);
+  assert.deepEqual(E.techCost(s, de), de.cost);
+  const seq = s.logSeq;
+  assert.ok(E.research(s, 'drive_efficiency', 0));
+  assert.equal(E.levelOf(s, 'drive_efficiency'), 1);
+  assert.equal(s.techs.drive_efficiency, undefined, 'never researched for good');
+  assert.equal(s.logSeq, seq, 'levels are not logged');
+  for (const r of Object.keys(de.cost)) assert.equal(E.techCost(s, de)[r], de.cost[r] * de.repeat.cost);
+  assert.ok(Math.abs(E.frontier(s) - 50 * 1.03) < 1e-9, 'the frontier reaches 3% further');
+  assert.equal(E.levelPlan(s, de, '10').count, de.repeat.max - 1, '×10 stops at the maximum');
+  assert.ok(E.research(s, 'drive_efficiency', 0, '10'));
+  assert.equal(E.levelOf(s, 'drive_efficiency'), de.repeat.max);
+  assert.equal(E.techAvailable(s, de), false);
+  assert.equal(E.research(s, 'drive_efficiency', 0), false, 'not past the maximum');
+  assert.ok(Math.abs(E.frontier(s) - 50 * 1.3) < 1e-9);
+  for (const id of ['ftl3', 'ftl4', 'ftl5', 'ftl6', 'ftl7', 'ftl8', 'ftl9']) assert.ok(E.research(s, id, 0), id);
+  assert.equal(E.frontier(s), EE.data.galaxy.regions[EE.data.galaxy.regions.length - 1].ly, 'never past the far rim');
+
+  // Output: each level adds 10% to everything that makes research, and Max buys whole levels only.
+  const t = atHundred();
+  t.techs.ftl2 = true;
+  const lab = E.tech('automated_laboratories');
+  const base = E.production(t).research;
+  t.resources.research = lab.cost.research * (1 + 1.5 + 2.25) * 1.001;
+  t.resources.energy = 1e30;
+  const plan = E.levelPlan(t, lab, 'max');
+  assert.deepEqual([plan.count, plan.ok], [3, true]);
+  assert.ok(E.research(t, lab.id, 0, 'max'));
+  assert.equal(E.levelOf(t, lab.id), 3);
+  assert.ok(t.resources.research >= 0 && t.resources.research < lab.cost.research);
+  assert.ok(Math.abs(E.production(t).research / base - 1.3) < 1e-9, 'three levels: +30%');
+  const none = E.levelPlan(t, lab, 'max');
+  assert.deepEqual([none.count, none.ok], [1, false], 'with nothing affordable, Max quotes one level');
+});
+
+test('engine: infrastructure and growth research make the colonies spread faster', () => {
+  const E = EE.engine;
+  const s = atHundred();
+  for (const r of EE.data.resourceIds) s.resources[r] = 1e30;
+  const g = EE.data.galaxy.growth;
+  assert.equal(E.growthRate(s), g);
+  const yards = E.building('shipyards');
+  assert.equal(E.buy(s, 'shipyards', '1', 0), 0, 'needs Distributed Shipbuilding');
+  E.research(s, 'ftl2', 0);
+  E.research(s, 'shipbuilding', 0);
+  const seq = s.logSeq;
+  assert.equal(E.buy(s, 'shipyards', '10', 0), 10);
+  assert.equal(s.log[s.log.length - 1].msg, yards.first);
+  assert.equal(s.logSeq, seq + 1);
+  assert.ok(Math.abs(E.growthRate(s) - g * 1.1) < 1e-15, 'ten shipyards: +10%');
+  assert.deepEqual(E.costOf(yards, 10, 1), { materials: yards.cost.materials * Math.pow(yards.costGrowth, 10) });
+  E.research(s, 'planetary_engineering', 0);
+  assert.ok(Math.abs(E.growthRate(s) - g * 1.1 * 1.1) < 1e-15, 'Planetary Engineering: ×1.1 on top');
+  const m = E.mods(s);
+  const { n, reach } = E.frontierTotals(s, m);
+  assert.ok(Math.abs(E.colonyGrowth(s, m) - g * 1.21 * n * (reach - n) / reach) < 1e-9);
+
+  // Max all with the infrastructure buys infrastructure only, and never overspends.
+  const t = atHundred();
+  t.techs.ftl2 = true;
+  t.techs.shipbuilding = true;
+  t.resources.materials = yards.cost.materials * (1 + 3 + 9) * 1.001;
+  assert.equal(E.buyAll(t, 0, EE.data.infrastructure), 3);
+  assert.deepEqual(t.buildings, { shipyards: 3 });
+  assert.ok(t.resources.materials >= 0 && t.resources.materials < yards.cost.materials);
+  assert.equal(E.isVisible(t, E.building('foundries')), false, 'Seed Foundries wait for their research');
+});
+
 test('engine: growth milestones are logged once', () => {
   const E = EE.engine;
   const s = atHundred();
@@ -647,6 +792,25 @@ test('engine: affordability counts on the colonies still to come', () => {
   assert.equal(E.growthModel(f, rf), null);
   f.resources.research = 0;
   assert.equal(E.etaGrowing(f, { research: 100 }, rf), E.eta(f.resources, { research: 100 }, rf.prod));
+});
+
+test('state: version 4 saves upgrade, and research levels are repaired', () => {
+  const v4 = atHundred();
+  v4.version = 4;
+  delete v4.levels;
+  const s = EE.state.normalize(JSON.parse(JSON.stringify(v4)), 0);
+  assert.equal(s.version, EE.state.VERSION);
+  assert.deepEqual(s.levels, {});
+  assert.equal(EE.engine.colonyTotal(s), EE.data.fleet.goal);
+
+  const bad = atHundred();
+  bad.levels = { drive_efficiency: 15, industrial_automation: 2.5, power_distribution: -1, automated_laboratories: 7, ftl2: 3, ghost: 1 };
+  bad.techs.drive_efficiency = true;  // repeatable research is never researched for good
+  bad.buildings = { shipyards: 4, foundries: 'x', drones: 2 };
+  const t = EE.state.normalize(JSON.parse(JSON.stringify(bad)), 0);
+  assert.deepEqual(t.levels, { drive_efficiency: 10, automated_laboratories: 7 });
+  assert.equal(t.techs.drive_efficiency, undefined);
+  assert.deepEqual(t.buildings, { drones: 2, shipyards: 4 });
 });
 
 test('state: version 3 saves upgrade, and the galaxy\'s waves are repaired', () => {
@@ -743,25 +907,31 @@ test('sim: FTL I takes 10 to 30 minutes of active play, 100 colonies about an ho
   assert.ok(idle.colony100At > active.colony100At && idle.colony100At <= 2 * 3600, 'idle 100 colonies: ' + idle.colony100At + ' s');
 });
 
-test('sim: the colonies settle most of the Milky Way in about 8 to 14 hours', () => {
+test('sim: the colonies settle most of the Milky Way in about 6 to 10 hours', () => {
   const sim = require('./sim.js');
   const E = EE.engine;
   const active = sim.run({ cps: 4, every: 1, hours: 20 });
   const at = active.shareAt[0.7];
-  assert.ok(at >= 8 * 3600 && at <= 14 * 3600, 'active 70%: ' + at + ' s');
+  assert.ok(at >= 6 * 3600 && at <= 10 * 3600, 'active 70%: ' + at + ' s');
   assert.ok(active.shareAt[0.01] < active.shareAt[0.1] && active.shareAt[0.1] < at);
-  // Every drive is researched on the way, and each one only after the colonies are well spread.
+  // Every drive is researched on the way, each when the frontier before it is mostly full (tools/tune.js).
   const drives = EE.data.research.filter((t) => t.effects.some((e) => e.type === 'frontier') && t.id !== 'ftl1');
   let last = active.colony100At;
   for (const t of drives) {
     const when = active.techAt[t.name];
+    const fill = active.fillAt[t.name];
     assert.ok(when > last, t.name + ' at ' + when + ' s');
     assert.ok(when - last >= 5 * 60 && when - last <= 2.5 * 3600, t.name + ' ' + Math.round((when - last) / 60) + ' minutes after the last');
+    if (t.id !== 'ftl2') assert.ok(fill >= 0.75 && fill <= 0.95, t.name + ' with the frontier ' + fill + ' full');
     last = when;
   }
+  // By then every technology is researched, and growth research and infrastructure have doubled g.
+  for (const t of EE.data.research) if (!t.repeat) assert.equal(active.state.techs[t.id], true, t.id + ' researched');
+  assert.equal(E.levelOf(active.state, 'drive_efficiency'), E.tech('drive_efficiency').repeat.max);
+  assert.ok(E.growthRate(active.state) > 2 * EE.data.galaxy.growth, 'growth ×' + E.mods(active.state).growth);
   assert.equal(E.frontier(active.state), EE.data.galaxy.regions[EE.data.galaxy.regions.length - 1].ly);
   const idle = sim.run({ cps: 0, every: 300, hours: 24 });
-  assert.ok(idle.shareAt[0.7] > at && idle.shareAt[0.7] <= 16 * 3600, 'idle 70%: ' + idle.shareAt[0.7] + ' s');
+  assert.ok(idle.shareAt[0.7] > at && idle.shareAt[0.7] <= 12 * 3600, 'idle 70%: ' + idle.shareAt[0.7] + ' s');
 });
 
 test('save: export strings round trip, including non-ASCII text', () => {

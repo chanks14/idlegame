@@ -26,9 +26,10 @@
 index.html          entry; script order matters (namespace → config → data → format → state → engine → save → cloud → ui → input → main)
 css/style.css       one night-sky palette, Jost type
 js/config.js        timing, saving and limit constants
-js/data/            content and balance: resources, sol (buildings), research (tech tree), tiers (world kinds and
-                    stages), stars (the real colony sites within 20 ly), fleet (colony ships and the 100-colony
-                    milestone), galaxy (the Milky Way's regions, growth rate and colony output)
+js/data/            content and balance: resources, sol (buildings), research (tech tree, branches, repeatables),
+                    tiers (world kinds and stages), stars (the real colony sites within 20 ly), fleet (colony ships
+                    and the 100-colony milestone), galaxy (the Milky Way's regions, growth rate and colony output),
+                    infrastructure (materials-funded growth after the 100th colony)
 js/format.js        numbers (named / scientific / engineering), time, %, distance
 js/state.js         default state, normalize (validate + repair), migrations, log
 js/engine.js        all game math: production, costs, buying, research, colony ships, the expansion, catch-up
@@ -40,6 +41,7 @@ js/main.js          boot, fixed-step loop, autosave, whole-state replacement
 tools/test.js       unit tests (node tools/test.js)
 tools/smoke.js      browser checks in headless Chromium (node tools/smoke.js [--shots DIR])
 tools/sim.js        pacing bot (node tools/sim.js)
+tools/tune.js       prices everything after the 100th colony from the pacing bot (node tools/tune.js [--write])
 ```
 
 ## Publishing
@@ -54,5 +56,6 @@ Republish after each milestone; the `claude.hot` snapshot keeps a player's runni
 ## Workflow
 - One milestone at a time; keep the game playable after each change (open index.html, no console errors).
 - Before committing: `node tools/test.js` and `node tools/smoke.js` pass. After balance changes run
-  `node tools/sim.js` and note the results in PROGRESS.md.
+  `node tools/sim.js` and note the results in PROGRESS.md. After changing anything the expansion's pacing depends
+  on (growth, output, the expansion's technologies), rerun `node tools/tune.js --write` first.
 - At the end of each session: update `PROGRESS.md` (built, known issues, balance notes) and commit.

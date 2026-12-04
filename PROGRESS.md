@@ -5,7 +5,7 @@
 - [x] 2. Sol phase (build 0.2.0)
 - [x] 3. Colony ships (build 0.3.0)
 - [x] 4. Expansion engine (build 0.4.0)
-- [ ] 5. Research tree
+- [x] 5. Research tree (build 0.5.0)
 - [ ] 6. Intergalactic jumps
 - [ ] 7. Quality of life (offline summary, achievements, tooltips)
 - [ ] 8. Big Crunch / Big Bang
@@ -145,21 +145,118 @@
     the last drive; Stats; no sideways scrolling on the Expansion and Research tabs at 1280/720/390 px with a
     four-hour save.
 
-## Next: milestone 5 (research tree)
-- Tier stages II–IV: names and yields (0.35 / 0.70 / 1.00) are already in `data/tiers.js`. `engine.yieldOf(t)`
-  reads stage I, so it must read the researched stage instead. Raising yields multiplies all colony output (up
-  to ×10), so the drives' costs (tuned for stage I) need the sim again.
-- Growth: `mods().growth` multiplies g (it is 1 now) and is ready for growth research and infrastructure
-  repeatables. Drive Efficiency adds a share of radius between drives: `frontier()` is the largest
-  `frontier` effect today.
-- After the hundredth colony, Sol's structures barely matter (colonies make thousands of times more). Their
+### Milestone 5: research tree (0.5.0)
+- Five branches in `js/data/research.js`: Propulsion, Planetology, Industry, Energy and Science. Every technology
+  has one, and the Research tab groups by them. 70 technologies in all: 66 researched once, 4 repeatable.
+- After the hundredth colony, besides the drives:
+  - Planetology: Planetary Engineering (after FTL II), Climate Engineering (after FTL IV) and Biosphere
+    Engineering (after FTL VI). Each speeds the colonies' spread ×1.1 and opens the next terraforming stage of
+    every kind of world: stages II–IV (yields 0.35, 0.70, 1.00), 15 technologies, each needing the stage before.
+  - Industry: Distributed Shipbuilding, Automated Seed Foundries and Self-Replicating Machines open the three
+    kinds of infrastructure; Orbital Smelting (materials ×2) and Molecular Assembly (×3).
+  - Energy: Antimatter Factories (×2), Dyson Swarms (×5), Stellar Lifting (energy and materials ×2).
+  - Science: Colonial Universities (×2), Machine Scientists (×2), Galactic Archive Network (×3).
+- Repeatable research, open from FTL II, stored as levels:
+  - Drive Efficiency: the frontier reaches 3% further per level, up to 10 levels (+30%), ×4 the price per level.
+    It stretches the radius between drives, so the regions and star counts follow it.
+  - Industrial Automation, Power Distribution and Automated Laboratories: +10% materials, energy or research
+    per level (the levels add up), ×1.5 the price per level, no maximum.
+- Infrastructure (`js/data/infrastructure.js`), bought with materials like Sol's structures (×3 the price per
+  piece): Orbital Shipyards (+1% growth each), Seed Foundries (+1.5%) and von Neumann Fabricators (+2%). The
+  shares add up and multiply g with the Engineering technologies. The first of each writes a log line.
+- Engine: a kind of world yields its researched stage; `mods()` gathers growth, range and the output pools;
+  `levelPlan()` prices one press of a repeatable in the buy mode (×1, ×10, Max).
+- Research tab:
+  - each technology shows its branch; the available ones are sorted by price
+  - a Repeatable section: level, the next level's effect and the total so far, the shared ×1 / ×10 / Max
+    switch, Maxed at the cap
+  - a fold-out Locked list, by branch, saying what each technology needs ("Needs FTL IV: Horizon Steering")
+  - the Researched list by branch
+  - the tab's dot ignores repeatable levels, since one is nearly always affordable
+
+  Effect text is written from the data, for example "Each orbital habitat makes 35% of a full colony's output".
+- Expansion tab: an Infrastructure ledger (count, growth each and in total, cost, Buy, the buy modes, Max all;
+  the B key buys infrastructure on this tab). The frontier table adds Drive Efficiency's range, the growth
+  multiplier and the top growth rate. The worlds table shows each kind's stage and yield.
+- Stats counts one-time technologies and, separately, levels of repeatable research.
+- Save version 5: `levels`; infrastructure counts live with the structures in `buildings`. The migration from
+  version 4 starts both empty. Loading drops unknown ids and caps levels at their maximum.
+- `tools/sim.js`: after the hundredth colony the bot researches every technology it can afford, then buys
+  repeatable levels and infrastructure one at a time while a purchase brings its goal (the open technology it can
+  afford soonest) closer or leaves it where it was, taking the one that brings it closest. It decides every 5 s.
+- `tools/tune.js` (new) prices everything after the hundredth colony from the bot. It plays from each drive to
+  the next and bisects the price, then writes the costs into the data files with `--write` (see the balance
+  notes below).
+- Tests: 32 unit tests and 153 browser checks.
+  - New unit tests: terraforming stages and yields; repeatable levels, prices and the cap; infrastructure and
+    growth research; the v4 → v5 migration and level repair; the sim's expansion target (6–10 h, every drive
+    from FTL III at 75–95% full, everything researched, Drive Efficiency maxed, growth more than doubled, and
+    within 12 h checking in every 5 minutes).
+  - New browser checks: branch tags, ×10 research up to Maxed, the totals, the locked list's needs, the
+    researched list by branch, the dot and repeatable levels, stage text, the stretched frontier, the growth
+    rows, the infrastructure ledger and the B key on the Expansion tab.
+  - The browser checks now seed a save from another local page before opening the game. A save written by an
+    init script sometimes came up empty after a reload in headless Chromium, so the reload checks failed in some
+    runs (milestone 4's too).
+
+## Next: milestone 6 (intergalactic jumps)
+- The jump's research (Intergalactic Logistics, the Intergalactic Seed Ark) goes in the Propulsion branch: the
+  Research tab, its locked list and effect text render from the data. A new effect type needs a line in
+  `effectText()` (ui.js) and in the data test's list of known types.
+- 70% of the Milky Way (the first jump's bar) comes at 7h 43m of active play, a little under the 8–20 h target
+  for the first jump (PLAN §13), so the jump's own price can take up the difference.
+- `tools/tune.js` prices technologies as shares of the drive after the one that opens them. Technologies after
+  FTL IX need their own rule (for example a share of the jump), and the tuner must be rerun after any change the
+  expansion's pacing depends on.
+- `galaxyRoom()`, `colonyTotal()` and the growth modifiers already work per wave; waves carry `galaxies`.
+- After the hundredth colony Sol's structures barely matter (colonies make thousands of times more). Their
   costs or a late Sol multiplier could keep them worth a look.
-- The jump (milestone 6) uses `galaxyRoom()` and `colonyTotal()`. Waves already carry `galaxies`.
 
 ## Known issues
 - None known.
 
 ## Balance notes
+- Research tree, `node tools/sim.js` (build 0.5.0). 70% of the Milky Way at:
+  - **7h 43m**: active (4 presses/s until Autonomous Mining, decides every second)
+  - 7h 48m: casual (2 presses/s, decides every 30 s)
+  - 7h 52m: never clicks, decides every minute
+  - 8h 35m: never clicks, checks in every 5 minutes
+  - 20h 03m: checks in once an hour (FTL I at 5h 00m, 100 colonies at 7h 14m)
+- Active timeline (FTL I at 21m 37s and 100 colonies at 1h 00m, as in 0.3.0):
+
+  | Time | Event | Time | Event |
+  |---|---|---|---|
+  | 1h 11m | FTL II | 5h 57m | FTL VI |
+  | 1h 41m | 1,000 colonies | 6h 10m | 1 billion |
+  | 2h 32m | 10,000 | 6h 28m | FTL VII |
+  | 2h 52m | FTL III | 6h 41m | 10 billion |
+  | 3h 22m | 100,000 | 6h 46m | 1% of the galaxy |
+  | 4h 07m | FTL IV | 7h 05m | FTL VIII |
+  | 4h 15m | 1 million | 7h 10m | 100 billion |
+  | 4h 53m | 10 million | 7h 15m | 10% |
+  | 5h 08m | FTL V | 7h 38m | FTL IX, 50% |
+  | 5h 31m | 100 million | 7h 40m | 1 trillion |
+  |  |  | 7h 43m | 70% |
+
+  At 70%: 1.45e18 materials/s, 1.74e18 energy/s, 558 quadrillion research/s. The largest cost, FTL IX's energy,
+  is 8.1e20. By then growth is ×2.53 (27 shipyards, 22 seed foundries, 15 fabricators and the three Engineering
+  technologies), each output repeatable is at about 69 levels, and research multiplies output ×95 materials,
+  ×158 energy and ×190 research. Drive Efficiency gets its first level at 2h 29m and its tenth at 5h 15m.
+- Prices come from `node tools/tune.js --write` (about 40 s):
+  - FTL II becomes affordable 11 minutes after the hundredth colony. Each later drive becomes affordable when
+    the frontier before it is 85% full (the bot measured 85.0–85.7%), so nobody waits long at a full frontier.
+    The gaps between drives: 101, 75, 61, 49, 31, 37 and 33 minutes.
+  - A drive costs research, energy and half as much materials, each in proportion to the bot's income when it
+    buys it.
+  - Every other technology costs a share (`ANCHOR` in the tuner) of the drive after the one that opens it, for
+    example stage II of the habitats 30% of FTL III and Distributed Shipbuilding 1%. For repeatable research and
+    infrastructure the share sets the price of the first level or piece.
+- Tuning notes:
+  - With each drive priced by how full the frontier is, growth sets the pace of the expansion: growth research
+    and infrastructure (×2.5 by the end) are what make it shorter than in 0.4.0 (10h 36m). Stages and output
+    multipliers raise income, but each drive's price follows the income when it is bought.
+  - Checking in every 5 minutes, the drives come at 86–91% full; once an hour, the frontier is full (99%)
+    before each drive.
 - Expansion, `node tools/sim.js` (build 0.4.0). 70% of the Milky Way (the first jump's bar, PLAN §5 D) at:
   - **10h 36m**: active (4 presses/s until Autonomous Mining, decides every second)
   - 10h 41m: casual (2 presses/s, decides every 30 s)

@@ -7,7 +7,7 @@ const { chromium } = require('playwright');
 
 const ROOT = path.join(__dirname, '..');
 const URL = 'file://' + path.join(ROOT, 'index.html');
-for (const f of ['namespace', 'config', 'data/resources', 'data/sol', 'data/research', 'data/tiers', 'data/stars', 'data/fleet', 'data/galaxy',
+for (const f of ['namespace', 'config', 'data/resources', 'data/sol', 'data/tiers', 'data/research', 'data/stars', 'data/fleet', 'data/galaxy', 'data/infrastructure',
   'format', 'state', 'engine', 'save']) {
   require(path.join(ROOT, 'js', f + '.js'));
 }
@@ -25,6 +25,15 @@ function check(ok, what) {
 async function open(browser, opts) {
   const o = opts || {};
   const ctx = await browser.newContext({ viewport: o.viewport || { width: 1280, height: 800 } });
+  if (o.seed) {
+    // A save to start from, written by another local page first: the game reads it like any save, and a reload
+    // reads what the game saved since. (Storage written by an init script sometimes comes up empty after a
+    // reload in headless Chromium, which made the reload checks flaky.)
+    const p = await ctx.newPage();
+    await p.goto('file://' + path.join(ROOT, 'README.md'));
+    await p.evaluate((json) => localStorage.setItem('exodus-engine.save', json), o.seed);
+    await p.close();
+  }
   if (o.init) await ctx.addInitScript(o.init, o.arg);
   const page = await ctx.newPage();
   const errors = [];
@@ -37,12 +46,6 @@ async function open(browser, opts) {
 
 const materials = (page) => page.evaluate(() => EE.game.state.resources.materials);
 const seedLocal = (json) => { localStorage.setItem('exodus-engine.save', json); };
-// Seeds only the first page load, so a reload reads what the game saved.
-const seedOnce = (json) => {
-  if (sessionStorage.getItem('seeded')) return;
-  sessionStorage.setItem('seeded', '1');
-  localStorage.setItem('exodus-engine.save', json);
-};
 
 (async () => {
   const browser = await chromium.launch();
@@ -117,7 +120,7 @@ const seedOnce = (json) => {
   {
     const s = EE.state.create(Date.now());
     s.resources.materials = 40;
-    const { ctx, page, errors } = await open(browser, { init: seedOnce, arg: JSON.stringify(s) });
+    const { ctx, page, errors } = await open(browser, { seed: JSON.stringify(s) });
     const st = (fn) => page.evaluate(fn);
     check(await page.isVisible('#buy-drones'), 'Mining Drones are listed once nearly affordable');
     check(!(await page.isVisible('#tab-research')), 'the Research tab stays hidden before the first institute');
@@ -208,7 +211,7 @@ const seedOnce = (json) => {
     s.buildings.institute = 3;
     s.time.cycle = 1400;
     s.ui.tab = 'fleet';
-    const { ctx, page, errors } = await open(browser, { init: seedOnce, arg: JSON.stringify(s) });
+    const { ctx, page, errors } = await open(browser, { seed: JSON.stringify(s) });
     const st = (fn) => page.evaluate(fn);
     check(await page.isVisible('#build-ship'), 'the Fleet tab shows the shipyard');
     check(await page.isVisible('#tab-fleet .dot'), 'the Fleet tab shows a dot when a ship can be built');
@@ -287,7 +290,7 @@ const seedOnce = (json) => {
     base.time.cycle = 3600;
     base.ui.tab = 'expansion';
     const s = EE.state.normalize(JSON.parse(JSON.stringify(base)), Date.now());
-    const { ctx, page, errors } = await open(browser, { init: seedOnce, arg: JSON.stringify(s) });
+    const { ctx, page, errors } = await open(browser, { seed: JSON.stringify(s) });
     const st = (fn, arg) => page.evaluate(fn, arg);
     const text = (sel) => page.textContent(sel);
     check(await page.isVisible('#tab-expansion') && !(await page.isVisible('#tab-fleet')), 'the Expansion tab replaces the Fleet tab');
@@ -302,7 +305,7 @@ const seedOnce = (json) => {
     check(await page.isVisible('#sustained'), 'the interlude stays until the first new drive');
 
     await page.keyboard.press('3');
-    check(/Reaches Vega, Arcturus and Capella, 50 ly: 1,200 star systems/.test(await text('#t-ftl2')), 'FTL II says where it reaches');
+    check(/Reaches Vega, Arcturus and Capella: 50 ly, 1,200 star systems/.test(await text('#t-ftl2')), 'FTL II says where it reaches');
     check(/affordable in/.test(await text('#t-ftl2')), 'FTL II says when it is affordable');
     await st(() => { Object.assign(EE.game.state.resources, { materials: 1e9, energy: 1e9, research: 1e9 }); });
     await page.waitForFunction(() => !document.querySelector('#research-ftl2').disabled);
@@ -326,6 +329,50 @@ const seedOnce = (json) => {
 
     await page.keyboard.press('4');
     check(/Share of the Milky Way settled\s*under 0\.001%/.test(await text('#view')) && /Frontier\s*50 ly/.test(await text('#view')), 'Stats shows the share settled and the frontier');
+
+    // Milestone 5: branches, repeatable research, the locked tree, terraforming and infrastructure.
+    await st(() => { Object.assign(EE.game.state.resources, { materials: 1e30, energy: 1e30, research: 1e30 }); });
+    await page.keyboard.press('3');
+    check(/FTL III: Positive-Energy Solitons · Propulsion/.test(await text('#t-ftl3')), 'technologies show their branch');
+    check(/Drive Efficiency · Propulsion/.test(await text('#t-drive_efficiency')) && /up to 10 levels/.test(await text('#t-drive_efficiency')),
+      'FTL II opens repeatable research');
+    await page.click('#mode-10');
+    check(/^Research 10$/.test((await text('#research-drive_efficiency')).trim()), 'the buy mode applies to research levels');
+    await page.click('#research-drive_efficiency');
+    await page.waitForFunction(() => /Maxed/.test(document.querySelector('#research-drive_efficiency').textContent));
+    check((await st(() => EE.engine.levelOf(EE.game.state, 'drive_efficiency'))) === 10 && /\+30% in total/.test(await text('#t-drive_efficiency')),
+      '×10 researches up to the maximum, and the row adds the levels up');
+    await page.click('#mode-1');
+    await page.click('#research-automated_laboratories');
+    check((await text('#t-automated_laboratories .n')).trim() === '1', 'one level at ×1');
+    check(/Climate Engineering\s*Needs FTL IV: Horizon Steering/.test(await st(() => document.querySelector('#locked').textContent)),
+      'the locked list says what each technology needs');
+    for (const id of ['planetary_engineering', 'habitat_2', 'shipbuilding']) await page.click('#research-' + id);
+    check(/^Researched \(\d+\)Propulsion.*FTL II.*Planetology.*Planetary Engineering.*Industry.*Distributed Shipbuilding/
+      .test(await st(() => document.querySelector('#done').textContent)), 'the researched list is grouped by branch');
+    await st(() => {
+      const g = EE.game.state;
+      const ftl2 = EE.data.research.findIndex((x) => x.id === 'ftl2');
+      for (const t of EE.data.research.slice(0, ftl2)) g.techs[t.id] = true;  // the colony-ship technologies
+      Object.assign(g.resources, EE.engine.techCost(g, EE.engine.tech('automated_laboratories')));
+    });
+    const dotOff = await page.waitForSelector('#tab-research .dot', { state: 'hidden', timeout: 3000 }).then(() => true, () => false);
+    const ready = await st(() => EE.data.research.filter((t) => !t.repeat && EE.engine.canResearch(EE.game.state, t.id)).map((t) => t.id));
+    check(dotOff && ready.length === 0 && !(await page.isDisabled('#research-automated_laboratories')),
+      'an affordable research level does not light the tab' + (ready.length ? ' (affordable: ' + ready.join(', ') + ')' : ''));
+    await page.keyboard.press('2');
+    check(/Stage II: Rotating Cylinders · 35% yield/.test(await text('#world-habitat')), 'the worlds table shows the stage reached');
+    check(/Frontier\s*65 ly from Sol/.test(await text('#frontier')) && /Drive Efficiency\s*\+30% range/.test(await text('#frontier')),
+      'Drive Efficiency stretches the frontier');
+    check(/Top growth\s*6\.6% a minute \(×1\.10\)/.test(await text('#frontier')), 'growth research shows in the frontier table');
+    check(await page.isVisible('#b-shipyards') && /Colonies spread 1% faster each/.test(await text('#b-shipyards')),
+      'Distributed Shipbuilding opens the infrastructure ledger');
+    await st(() => { EE.game.state.resources.materials = 1e12; });
+    await page.keyboard.press('b');
+    check(/Built \d+ Orbital Shipyards\./.test(await text('#toast')) && (await st(() => EE.game.state.buildings.shipyards)) > 1,
+      'the B key buys infrastructure on the Expansion tab');
+    check((await st(() => EE.game.state.buildings.drones || 0)) === 0, 'and no structures there');
+    check(/growth in total/.test(await text('#b-shipyards')), 'the ledger adds the shipyards up');
     await st(() => {
       const g = EE.game.state;
       for (const t of EE.data.research) g.techs[t.id] = true;

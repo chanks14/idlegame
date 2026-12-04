@@ -45,6 +45,7 @@ exodus-engine/
     data/tiers.js       // planet tiers: worlds per system, stages and their yields
     data/sol.js         // Solar System buildings
     data/research.js    // tech tree + repeatables
+    data/infrastructure.js // materials-funded growth: Orbital Shipyards, Seed Foundries, von Neumann Fabricators
     data/structures.js  // cosmic structure milestones + universe size
     data/ark.js         // prestige (Ark) tree
     data/cosmic.js      // Big Bang (Cosmic Constants) tree
@@ -60,6 +61,7 @@ exodus-engine/
     test.js             // unit tests for the DOM-free modules (node --test tools/)
     smoke.js            // browser checks in headless Chromium (node tools/smoke.js)
     sim.js              // headless balance simulator (Node)
+    tune.js             // prices the expansion's technologies from sim.js (node tools/tune.js --write)
     bundle.js           // optional single-file build
 ```
 
@@ -122,7 +124,7 @@ There is no population resource. *Colonies* is the core count. A flavor-only "po
 - Upgrades (10 technologies after FTL I): cheaper ships, faster builds, a longer queue, cheaper launches, more colony output, then automation: Autonomous Navigation launches ready ships and Standing Orders keeps the queue full, each with an on/off switch.
 - **At 100 colonies: milestone "Self-Sustaining Expansion."** The Fleet tab is removed for good, a log entry, a toast and a short text interlude mark the moment, and the Expansion engine takes over (Phase C, milestone 4).
 
-### Phase C: Expansion (idle, hours) ✅ the Milky Way built in 0.4.0
+### Phase C: Expansion (idle, hours) ✅ the Milky Way built in 0.4.0, its research in 0.5.0
 The main loop.
 
 **Frontier (range).** FTL research sets a frontier radius. The number of reachable systems comes from an **anchor table** (`data/galaxy.js`, shared by every galaxy) with named regions (displayed as milestones), using log-log interpolation between anchors. The counts come from a model of the galaxy: a thin and a thick exponential disc (scale length 6,000 ly) set to the census within 20 ly, plus a bulge holding the rest of 1.5e11 systems. The Sun is 26,000 ly from the centre and the disc ends 50,000 ly from it. Milky Way table:
@@ -142,7 +144,7 @@ The main loop.
 | 52,000 ly | the far side of the Core | 1.48e11 | FTL IX |
 | 76,000 ly | the Far Rim (whole galaxy) | 1.5e11 | FTL IX |
 
-FTL drives I–IX step through these radii: 20, 50, 153, 444, 1,344, 3,000, 10,000, 26,000 and 76,000 ly. FTL II opens at the hundredth colony. Each drive costs research, energy and materials, with energy the largest part. It is priced to become affordable when the frontier before it is about 80% full *(tune)*. Repeatable "Drive Efficiency" research (milestone 5) adds a percentage of radius between drives.
+FTL drives I–IX step through these radii: 20, 50, 153, 444, 1,344, 3,000, 10,000, 26,000 and 76,000 ly. FTL II opens at the hundredth colony. Each drive costs research, energy and materials, with energy the largest part. It is priced to become affordable when the frontier before it is about 85% full *(tune)*: `tools/tune.js` sets every price after the hundredth colony by playing the pacing bot. Repeatable Drive Efficiency research stretches the radius between drives, 3% per level up to +30%.
 
 **Galaxy-wave buckets.** Galaxies are grouped into **waves**, one per jump: wave 0 is the Milky Way, wave 1 is Andromeda, wave 2 is the next 3 galaxies, and so on. Each wave is one bucket: `galaxies_w`, `colonized_w,t` per tier. Individual galaxies are never tracked. Every galaxy is Milky Way–sized, so all galaxies share the anchor table below. FTL tech applies to all galaxies at once, since the seed arks carry the current technology.
 
@@ -157,8 +159,8 @@ dC_w/dt = g × C_w × (1 − C_w / Cap_w)  +  supply × C_older × (1 − C_w / 
 - Each wave grows from its own seed colonies, not from the whole empire's total. Otherwise a jump would fill the new galaxies almost instantly.
 - `supply` starts at 0. **Intergalactic Logistics** research and Ark upgrades raise it, so established galaxies speed up new ones. This is the main lever for keeping later jumps from feeling slower.
 - Within a wave, new colonies are split across unlocked tiers in proportion to each tier's free capacity (`capacity − colonized`).
-- `g` is the growth rate: base 0.001/s (6% a minute) *(tune)*, raised by materials-funded infrastructure repeatables (Orbital Shipyards, Autonomous Seed Factories, von Neumann Fabricators...) and by research (milestone 5).
-- With no frontier cap, growing from 100 to 1e11 takes about ln(1e9)/g ≈ 6 hours. In practice the frontier is the bottleneck, so research decides the pace. The pacing bot reaches 70% of the Milky Way at about 10.5 h of active play, 11.5 h checking in every 5 minutes.
+- `g` is the growth rate: base 0.001/s (6% a minute) *(tune)*. Materials-funded infrastructure (`data/infrastructure.js`) adds to it: Orbital Shipyards +1%, Seed Foundries +1.5% and von Neumann Fabricators +2% each, every piece ×3 the price of the last *(tune)*. Planetary, Climate and Biosphere Engineering each multiply it ×1.1. The pacing bot ends the Milky Way at about ×2.5.
+- With no frontier cap, growing from 100 to 1e11 takes about ln(1e9)/g ≈ 6 hours. In practice the frontier is the bottleneck, so research decides the pace. The pacing bot reaches 70% of the Milky Way at about 7.7 h of active play, 8.6 h checking in every 5 minutes (0.5.0; 10.5 h and 11.5 h in 0.4.0, before growth research).
 - The engine uses the closed form of the logistic per step, and production during a step uses the average colony count over it, so offline catch-up gives the same result as live play.
 
 **Terraforming = tier stages (flavor over multipliers).** Each non-Garden tier has four research stages that set its yield multiplier:
@@ -170,7 +172,7 @@ dC_w/dt = g × C_w × (1 − C_w / Cap_w)  +  supply × C_older × (1 − C_w / 
 | III | "Ice Worlds III: Atmospheric Seeding" | partial terraforming | 0.70 |
 | IV | "Ice Worlds IV: Second Earths" | as productive as Earth-like worlds | 1.00 |
 
-Every tier is at stage I from the hundredth colony (0.4.0). Research for stages II–IV comes in milestone 5. Output is `colonized_t × yield_t`. Individual colonies are never tracked.
+Every tier is at stage I from the hundredth colony. Planetary Engineering (after FTL II) opens stage II of every tier, Climate Engineering (after FTL IV) stage III and Biosphere Engineering (after FTL VI) stage IV; each stage is researched per tier and needs the one before (0.5.0). Output is `colonized_t × yield_t`. Individual colonies are never tracked.
 
 ### Phase D: Intergalactic Jumps (expansion, no reset)
 - Each jump is a research project: **"Intergalactic Seed Ark Wave N"**. Its research cost is calibrated so it can only be paid for by research income on the order of **70% of every galaxy you currently hold, colonized**:
@@ -221,7 +223,7 @@ The player's empire grows through real structures, shown as milestones and log e
 
 ---
 
-## 8. Research (`data/research.js`)
+## 8. Research (`data/research.js`) ✅ built in 0.5.0, except the jump's research (milestone 6)
 
 Tech tree with branches, plus repeatables:
 
@@ -231,7 +233,7 @@ Tech tree with branches, plus repeatables:
 - **Energy:** Fusion → Antimatter → Dyson Swarms (big energy multiplier) → Stellar Lifting.
 - **Science:** research multipliers; Galactic Archive Network.
 - **Capstone:** Intergalactic Seed Ark (the jump).
-- **Repeatables** (cost ×~1.5 per level *(tune)*): Growth +5%, each resource +10%, Drive Efficiency +2%.
+- **Repeatables:** each resource +10% per level (×1.5 the price per level *(tune)*), Drive Efficiency +3% range per level (×4, up to 10 levels). Growth comes from the infrastructure (Phase C) instead of a growth repeatable.
 
 Each tech needs a cost, prerequisites, effect, one or two lines of flavor text, and a branch. Data-driven: the UI renders the tree straight from the data file.
 
@@ -309,7 +311,13 @@ Each milestone should be playable and committed before moving on.
    - estimates that count on growth
    - save version 4
    - the sim played to 70% of the Milky Way (about 10.5 h active, 11.5 h checking in every 5 min)
-5. **Research tree:** all branches, tier stages I–IV, repeatables, infrastructure repeatables, data-driven rendering.
+5. ✅ **Research tree:** all branches, tier stages I–IV, repeatables, infrastructure repeatables, data-driven rendering. Built:
+   - five branches and 70 technologies (66 one-time, 4 repeatable), with Engineering technologies opening terraforming stages II–IV for every kind of world
+   - three kinds of infrastructure that raise growth, bought with materials on the Expansion tab
+   - Drive Efficiency and the three output repeatables, with the ×1 / ×10 / Max switch
+   - a Research tab grouped by branch, with locked technologies and what they need
+   - save version 5
+   - `tools/tune.js`, which prices the expansion from the pacing bot: 70% of the Milky Way at about 7.7 h active, 8.6 h checking in every 5 min
 6. **Intergalactic Jumps:** galaxy waves, the jump cost formula, branching factor, Ark Cores and Ark tree, structure milestones, Intergalactic tab. No reset logic is needed here.
 7. **QoL:** offline progress plus summary, stats, achievements, hotkeys, settings, tooltips.
 8. **Big Crunch / Big Bang:** full reset, universe ×1000, ending text, Singularity Points, Cosmic Constants.

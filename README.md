@@ -9,4 +9,4 @@ Open `index.html` in a browser to play. No build step and no dependencies.
 - What is built so far: [PROGRESS.md](PROGRESS.md)
 - Tests: `node tools/test.js` (unit) and `node tools/smoke.js` (browser, needs Playwright with Chromium)
 - Pacing: `node tools/sim.js` plays the game headless and prints when each technology, every tenth colony and each
-  share of the Milky Way is reached
+  share of the Milky Way is reached; `node tools/tune.js --write` prices the expansion's technologies from it

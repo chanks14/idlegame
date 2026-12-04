@@ -10,8 +10,9 @@
     for (const x of list) m[x.id] = x;
     return m;
   }
+  // Sol's structures and the expansion's infrastructure (data/infrastructure.js) share one id space.
   function building(id) {
-    if (!buildingMap) buildingMap = byId(EE.data.sol.buildings);
+    if (!buildingMap) buildingMap = byId(EE.data.sol.buildings.concat(EE.data.infrastructure));
     return buildingMap[id];
   }
   function tech(id) {
@@ -19,30 +20,51 @@
     return techMap[id];
   }
 
-  // ----- multipliers from research -----
+  // ----- multipliers from research and infrastructure -----
+  // Effects with x multiply once. Effects with pct count every level of repeatable research and every
+  // piece of infrastructure: they add up, and the sum multiplies (1 + sum).
   function mods(s) {
     const m = {
       building: {}, resource: { materials: 1, energy: 1, research: 1 }, mine: 1, minePct: 0, autoMine: 0,
       colony: { materials: 1, energy: 1, research: 1 },
       hull: 1, build: 1, launch: 1, queue: EE.data.fleet.queue, autoLaunch: false, autoBuild: false,
-      frontier: 0, growth: 1,
+      frontier: 0, growth: 1, range: 0, stage: {},
+    };
+    const add = { materials: 0, energy: 0, research: 0, growth: 0, range: 0 };
+    const apply = (e, n) => {
+      if (e.type === 'mult' && e.building) m.building[e.building] = (m.building[e.building] || 1) * e.x;
+      else if (e.type === 'mult' && e.resource && e.pct) add[e.resource] += e.pct * n;
+      else if (e.type === 'mult' && e.resource) m.resource[e.resource] *= e.x;
+      else if (e.type === 'mine') m.mine *= e.x;
+      else if (e.type === 'minePct') m.minePct += e.pct;
+      else if (e.type === 'autoMine') m.autoMine += e.perSecond;
+      else if (e.type === 'colony') for (const r of e.resource ? [e.resource] : EE.data.resourceIds) m.colony[r] *= e.x;
+      else if (e.type === 'hull' || e.type === 'build' || e.type === 'launch') m[e.type] *= e.x;
+      else if (e.type === 'queue') m.queue += e.add;
+      else if (e.type === 'autoLaunch' || e.type === 'autoBuild') m[e.type] = true;
+      else if (e.type === 'frontier') m.frontier = Math.max(m.frontier, e.ly);
+      else if (e.type === 'range') add.range += e.pct * n;
+      else if (e.type === 'stage') m.stage[e.tier] = Math.max(m.stage[e.tier] || 1, e.stage);
+      else if (e.type === 'growth' && e.pct) add.growth += e.pct * n;
+      else if (e.type === 'growth') m.growth *= e.x;
     };
     for (const t of EE.data.research) {
-      if (!s.techs[t.id]) continue;
-      for (const e of t.effects) {
-        if (e.type === 'mult' && e.building) m.building[e.building] = (m.building[e.building] || 1) * e.x;
-        else if (e.type === 'mult' && e.resource) m.resource[e.resource] *= e.x;
-        else if (e.type === 'mine') m.mine *= e.x;
-        else if (e.type === 'minePct') m.minePct += e.pct;
-        else if (e.type === 'autoMine') m.autoMine += e.perSecond;
-        else if (e.type === 'colony') for (const r of e.resource ? [e.resource] : EE.data.resourceIds) m.colony[r] *= e.x;
-        else if (e.type === 'hull' || e.type === 'build' || e.type === 'launch') m[e.type] *= e.x;
-        else if (e.type === 'queue') m.queue += e.add;
-        else if (e.type === 'autoLaunch' || e.type === 'autoBuild') m[e.type] = true;
-        else if (e.type === 'frontier') m.frontier = Math.max(m.frontier, e.ly);
-      }
+      const n = t.repeat ? levelOf(s, t.id) : s.techs[t.id] ? 1 : 0;
+      if (n) for (const e of t.effects) apply(e, n);
     }
+    for (const def of EE.data.infrastructure) {
+      const n = s.buildings[def.id] || 0;
+      if (n) for (const e of def.effects) apply(e, n);
+    }
+    for (const r of EE.data.resourceIds) m.resource[r] *= 1 + add[r];
+    m.growth *= 1 + add.growth;
+    m.range = add.range;
     return m;
+  }
+
+  // Levels of a repeatable technology researched so far.
+  function levelOf(s, id) {
+    return (s.levels && s.levels[id]) || 0;
   }
 
   // Output of one building of this kind per second, with multipliers.
@@ -65,10 +87,14 @@
     return EE.data.tiers.find((t) => t.id === id);
   }
 
-  // The share of a full colony's output that a colony of this kind makes. Every kind is at its first
-  // stage until terraforming research (a later milestone).
-  function yieldOf(t) {
-    return t.stages[0].yield;
+  // The terraforming stage a kind of world has reached (1 to its number of stages), and the share of a
+  // full colony's output that one of its colonies makes there. `m` is mods(s); without it, stage I.
+  function stageOf(t, m) {
+    return Math.min(t.stages.length, (m && m.stage[t.id]) || 1);
+  }
+
+  function yieldOf(t, m) {
+    return t.stages[stageOf(t, m) - 1].yield;
   }
 
   function expansionOpen(s) {
@@ -95,10 +121,11 @@
   }
 
   // Colonies weighted by yield: how many full colonies' output they make together.
-  function colonyEquivalents(s) {
+  function colonyEquivalents(s, m) {
+    const mm = m || mods(s);
     const n = colonyCounts(s);
     let total = 0;
-    for (const t of EE.data.tiers) total += n[t.id] * yieldOf(t);
+    for (const t of EE.data.tiers) total += n[t.id] * yieldOf(t, mm);
     return total;
   }
 
@@ -112,7 +139,7 @@
       const each = unitOutput(def, m);
       for (const r of Object.keys(each)) prod[r] += n * each[r];
     }
-    const ce = colonyEquivalents(s);
+    const ce = colonyEquivalents(s, m);
     if (ce > 0) {
       const each = colonyOutput(m);
       for (const r of Object.keys(each)) prod[r] += ce * each[r];
@@ -195,7 +222,7 @@
 
   // Total price of the next k buildings when `owned` are already built.
   function costOf(def, owned, k) {
-    const g = EE.data.sol.growth;
+    const g = def.costGrowth || EE.data.sol.growth;
     const f = (Math.pow(g, owned) * (Math.pow(g, k) - 1)) / (g - 1);
     const out = {};
     for (const r of Object.keys(def.cost)) out[r] = def.cost[r] * f;
@@ -203,7 +230,7 @@
   }
 
   function maxAffordable(def, owned, have) {
-    const g = EE.data.sol.growth;
+    const g = def.costGrowth || EE.data.sol.growth;
     let k = Infinity;
     for (const r of Object.keys(def.cost)) {
       const next = def.cost[r] * Math.pow(g, owned);
@@ -276,14 +303,15 @@
     return p.count;
   }
 
-  // Spends everything on buildings, one at a time, always taking the one whose next unit
-  // uses the smallest share of the scarcest resource it needs. Returns how many were bought.
-  function buyAll(s, now) {
+  // Spends everything on buildings (Sol's, or the list given, such as the infrastructure), one at a
+  // time, always taking the one whose next unit uses the smallest share of the scarcest resource it
+  // needs. Returns how many were bought.
+  function buyAll(s, now, list) {
     let total = 0;
     for (let guard = 0; guard < 10000; guard++) {
       let best = null;
       let bestShare = Infinity;
-      for (const def of EE.data.sol.buildings) {
+      for (const def of list || EE.data.sol.buildings) {
         if (!isVisible(s, def)) continue;
         const cost = costOf(def, s.buildings[def.id] || 0, 1);
         if (!canPay(s.resources, cost)) continue;
@@ -298,28 +326,58 @@
   }
 
   // ----- research -----
+  // Repeatable research (t.repeat) is never "researched": it gains levels, up to t.repeat.max.
   function techAvailable(s, t) {
-    return !s.techs[t.id] && (t.needs || []).every((n) => s.techs[n]) && (!t.needsFlag || !!s.flags[t.needsFlag]);
+    if (t.repeat ? t.repeat.max && levelOf(s, t.id) >= t.repeat.max : s.techs[t.id]) return false;
+    return (t.needs || []).every((n) => s.techs[n]) && (!t.needsFlag || !!s.flags[t.needsFlag]);
+  }
+
+  // The price of a technology, or of the next level of a repeatable one.
+  function techCost(s, t) {
+    if (!t.repeat) return t.cost;
+    const f = Math.pow(t.repeat.cost, levelOf(s, t.id));
+    const out = {};
+    for (const r of Object.keys(t.cost)) out[r] = t.cost[r] * f;
+    return out;
   }
 
   function canResearch(s, id) {
     const t = tech(id);
-    return !!t && techAvailable(s, t) && canPay(s.resources, t.cost);
+    return !!t && techAvailable(s, t) && canPay(s.resources, techCost(s, t));
   }
 
-  function research(s, id, now) {
-    if (!canResearch(s, id)) return false;
+  // What one press of Research gets for a repeatable technology in this buy mode ('1', '10' or 'max'),
+  // never past its maximum. Max with nothing affordable quotes one level.
+  function levelPlan(s, t, mode) {
+    const level = levelOf(s, t.id);
+    const left = t.repeat.max ? Math.max(0, t.repeat.max - level) : Infinity;
+    const priced = { cost: t.cost, costGrowth: t.repeat.cost };
+    const count = Math.min(left, mode === 'max' ? maxAffordable(priced, level, s.resources) : Number(mode) || 1);
+    const shown = Math.max(1, count);
+    const cost = costOf(priced, level, shown);
+    return { count: shown, cost, ok: count >= 1 && canPay(s.resources, cost) };
+  }
+
+  // Researches a technology, or levels of a repeatable one (`mode` as in levelPlan, default one level).
+  function research(s, id, now, mode) {
     const t = tech(id);
-    const reach = mods(s).frontier;
-    pay(s, t.cost);
-    s.techs[id] = true;
-    for (const e of t.effects) {
-      if (e.type !== 'flag') continue;
-      s.flags[e.id] = true;
-      if (e.id === 'ftl1' && !s.stats.ftl1At) s.stats.ftl1At = Math.max(s.time.cycle, 1e-9);
+    if (!t || !techAvailable(s, t)) return false;
+    const p = t.repeat ? levelPlan(s, t, mode || '1') : { count: 1, cost: t.cost, ok: canPay(s.resources, t.cost) };
+    if (!p.ok) return false;
+    const reach = frontier(s);
+    pay(s, p.cost);
+    if (t.repeat) {
+      s.levels[id] = levelOf(s, id) + p.count;
+    } else {
+      s.techs[id] = true;
+      for (const e of t.effects) {
+        if (e.type !== 'flag') continue;
+        s.flags[e.id] = true;
+        if (e.id === 'ftl1' && !s.stats.ftl1At) s.stats.ftl1At = Math.max(s.time.cycle, 1e-9);
+      }
+      EE.state.log(s, t.log || 'Research complete: ' + t.name + '.', now);
     }
-    EE.state.log(s, t.log || 'Research complete: ' + t.name + '.', now);
-    const further = mods(s).frontier;
+    const further = frontier(s);
     if (reach > 0 && further > reach) logFrontier(s, reach, further, now);
     return true;
   }
@@ -433,9 +491,17 @@
   // frontier times its worlds per system; the colonies of a wave grow logistically toward the wave's
   // room, and new colonies go to each kind in proportion to its free room.
 
-  // The frontier radius in light-years, set by the best FTL drive researched.
+  // The frontier radius in light-years: the best FTL drive researched, stretched by Drive Efficiency,
+  // never past the far rim of the galaxy.
   function frontier(s, m) {
-    return (m || mods(s)).frontier;
+    const mm = m || mods(s);
+    return driveReach(mm.frontier, mm);
+  }
+
+  // How far a drive of `ly` reaches with the efficiency researched.
+  function driveReach(ly, m) {
+    const R = EE.data.galaxy.regions;
+    return ly > 0 ? Math.min(R[R.length - 1].ly, ly * (1 + m.range)) : 0;
   }
 
   // Star systems within `ly` of Sol: log-log interpolation in the anchor table.
@@ -664,6 +730,7 @@
     buyAll,
     techAvailable,
     canResearch,
+    levelPlan,
     research,
     fleetOpen,
     shipsOrdered,
@@ -677,7 +744,11 @@
     canLaunch,
     launch,
     tierOf,
+    stageOf,
     yieldOf,
+    levelOf,
+    techCost,
+    driveReach,
     expansionOpen,
     colonyCounts,
     colonyTotal,

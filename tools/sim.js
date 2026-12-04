@@ -5,7 +5,8 @@
 //
 // Run: node tools/sim.js [--cps 4] [--every 1] [--hours 30] [--fleet] [--quiet]
 //   --cps N      presses of Mine per second until Autonomous Mining (0 = never clicks)
-//   --every N    seconds between the bot's decisions (300 = a player checking in every 5 minutes)
+//   --every N    seconds between the bot's decisions (300 = a player checking in every 5 minutes); after
+//                the hundredth colony it decides at most every 5 seconds
 //   --hours N    give up after this much game time
 //   --fleet      stop at the 100th colony
 //
@@ -13,16 +14,18 @@
 // keeps the yard's queue full. Then it picks a goal, the open technology it can afford soonest,
 // and buys buildings while a purchase does not push that goal (or the next ship) back, taking the
 // one that raises its income the most per second of income spent. A player saving up for the
-// next technology does the same. After the hundredth colony it only researches: Sol's structures no
-// longer matter.
+// next technology does the same. After the hundredth colony Sol's structures no longer matter: it
+// researches every technology it can afford, then buys repeatable research and infrastructure one at a
+// time while a purchase brings the goal closer (or leaves it where it was), taking the one that brings
+// it closest. With nothing left to save for, it buys the cheapest.
 'use strict';
 const path = require('node:path');
 
 function load() {
   if (globalThis.EE && globalThis.EE.engine && globalThis.EE.data.research) return globalThis.EE;
   const JS = path.join(__dirname, '..', 'js');
-  for (const f of ['namespace', 'config', 'data/resources', 'data/sol', 'data/research', 'data/tiers', 'data/stars',
-    'data/fleet', 'data/galaxy', 'format', 'state', 'engine']) {
+  for (const f of ['namespace', 'config', 'data/resources', 'data/sol', 'data/tiers', 'data/research', 'data/stars',
+    'data/fleet', 'data/galaxy', 'data/infrastructure', 'format', 'state', 'engine']) {
     require(path.join(JS, f + '.js'));
   }
   return globalThis.EE;
@@ -83,8 +86,9 @@ function fleetStep(E, s, goal, timeline) {
 
 function decide(EE, s, o, timeline) {
   const E = EE.engine;
+  if (E.expansionOpen(s)) return expansionStep(EE, s, timeline);
   for (;;) {
-    const ready = EE.data.research.filter((t) => E.canResearch(s, t.id));
+    const ready = EE.data.research.filter((t) => !t.repeat && E.canResearch(s, t.id));
     if (!ready.length) break;
     ready.sort((a, b) => (a.cost.research || 0) - (b.cost.research || 0));
     E.research(s, ready[0].id, 0);
@@ -137,6 +141,87 @@ function decide(EE, s, o, timeline) {
   E.updateSeen(s);
 }
 
+// Researches every one-time technology it can afford, cheapest first. Drives note how full the
+// frontier was when they were bought.
+function researchAll(EE, s, timeline) {
+  const E = EE.engine;
+  for (;;) {
+    const ready = EE.data.research.filter((t) => !t.repeat && E.canResearch(s, t.id));
+    if (!ready.length) return;
+    ready.sort((a, b) => (a.cost.research || 0) - (b.cost.research || 0));
+    const t = ready[0];
+    const drive = t.effects.some((e) => e.type === 'frontier') && E.expansionOpen(s);
+    const f = drive ? E.frontierTotals(s) : null;
+    E.research(s, t.id, 0);
+    timeline.push([s.time.cycle, t.name, Object.assign({}, E.production(s)), undefined, f ? f.n / f.reach : undefined]);
+  }
+}
+
+// What the bot can buy after the hundredth colony besides one-time research: the next level of each
+// repeatable technology and the next piece of each kind of infrastructure, with their prices.
+function extras(EE, s) {
+  const E = EE.engine;
+  const out = [];
+  for (const t of EE.data.research) if (t.repeat && E.techAvailable(s, t)) out.push({ id: t.id, tech: true, cost: E.techCost(s, t) });
+  for (const def of EE.data.infrastructure) {
+    if (E.isAvailable(s, def)) out.push({ id: def.id, tech: false, cost: E.costOf(def, s.buildings[def.id] || 0, 1) });
+  }
+  return out;
+}
+
+// Seconds until the goal is affordable if `c` were bought now (the purchase is undone).
+function etaWith(E, s, goal, c) {
+  const map = c.tech ? s.levels : s.buildings;
+  const had = map[c.id];
+  const saved = Object.assign({}, s.resources);
+  for (const r of Object.keys(c.cost)) s.resources[r] -= c.cost[r];
+  map[c.id] = (had || 0) + 1;
+  try {
+    return E.etaGrowing(s, goal, E.rates(s));
+  } finally {
+    Object.assign(s.resources, saved);
+    if (had) map[c.id] = had;
+    else delete map[c.id];
+  }
+}
+
+function expansionStep(EE, s, timeline) {
+  const E = EE.engine;
+  researchAll(EE, s, timeline);
+  const r = E.rates(s);
+  const model = E.growthModel(s, r);
+  let goal = null;
+  let wait = Infinity;
+  for (const t of EE.data.research) {
+    if (t.repeat || !E.techAvailable(s, t)) continue;
+    const eta = E.etaGrowing(s, t.cost, r, model);
+    if (!goal || eta < wait) { goal = t; wait = eta; }
+  }
+  for (let guard = 0; guard < 1000; guard++) {
+    const list = extras(EE, s).filter((c) => E.canPay(s.resources, c.cost));
+    if (!list.length) return;
+    let best = null;
+    if (goal) {
+      let bestEta = Infinity;
+      for (const c of list) {
+        const eta = etaWith(E, s, goal.cost, c);
+        if (eta < bestEta) { bestEta = eta; best = c; }
+      }
+      if (!(bestEta <= wait * (1 + 1e-9) + 1e-6)) return;
+      wait = bestEta;
+    } else {
+      let bestShare = Infinity;
+      for (const c of list) {
+        let share = 0;
+        for (const id of Object.keys(c.cost)) share = Math.max(share, c.cost[id] / Math.max(s.resources[id], 1e-9));
+        if (share < bestShare) { bestShare = share; best = c; }
+      }
+    }
+    if (best.tech) E.research(s, best.id, 0);
+    else E.buy(s, best.id, '1', 0);
+  }
+}
+
 // Adds the expansion's marks passed since `before` colonies: every power of ten from a thousand and
 // the shares of the galaxy in SHARES.
 const SHARES = [0.01, 0.1, 0.5, 0.7, 0.99];
@@ -148,20 +233,24 @@ function noteGrowth(E, s, before, timeline) {
   for (const f of SHARES) if (before < f * all && after >= f * all) timeline.push([s.time.cycle, f, p(), 'share']);
 }
 
+// o.state: play on from this state (a copy) instead of a new game; o.stop(s): stop when it returns true.
 function run(opts) {
   const o = Object.assign({ cps: 4, every: 1, hours: 30, fleet: false, share: 0.7 }, opts);
   const EE = load();
   const E = EE.engine;
-  const s = EE.state.create(0);
+  const s = o.state ? JSON.parse(JSON.stringify(o.state)) : EE.state.create(0);
   const timeline = [];
-  let nextDecision = 0;
+  const start = s.time.cycle;
+  let nextDecision = start;
   let presses = 0;
   const colonyAt = [];
   const shareAt = {};
-  const done = () => (o.fleet ? s.flags.selfSustaining : E.expansionOpen(s) && E.colonyTotal(s) >= o.share * E.galaxyRoom(s));
-  for (let t = 0; t < o.hours * 3600 && !done();) {
-    // The expansion's growth has a closed form, so its steps can be long.
-    const step = E.expansionOpen(s) ? Math.min(5, o.every) : 0.25;
+  const done = () => (o.fleet ? s.flags.selfSustaining : E.expansionOpen(s) && E.colonyTotal(s) >= o.share * E.galaxyRoom(s)) ||
+    (o.stop && o.stop(s));
+  for (let t = start; t < o.hours * 3600 && !done();) {
+    // The expansion's growth has a closed form, so its steps can be long, and the bot decides less often.
+    const every = E.expansionOpen(s) ? Math.max(5, o.every) : o.every;
+    const step = E.expansionOpen(s) ? 5 : 0.25;
     const founded = s.fleet.founded;
     const before = E.expansionOpen(s) ? E.colonyTotal(s) : Infinity;
     E.tick(s, step);
@@ -172,15 +261,20 @@ function run(opts) {
       presses += o.cps * step;
       for (; presses >= 1; presses -= 1) E.mine(s);
     }
-    if (t >= nextDecision) {
-      nextDecision += o.every;
+    if (t >= nextDecision - 1e-9) {
+      nextDecision = Math.max(nextDecision + every, t);
       decide(EE, s, o, timeline);
     }
     while (colonyAt.length < s.fleet.founded) colonyAt.push(s.time.cycle);
   }
   for (const [t, what, , kind] of timeline) if (kind === 'share' && !(what in shareAt)) shareAt[what] = t;
   const techAt = {};
-  for (const [t, what, , kind] of timeline) if (!kind) techAt[what] = t;
+  const fillAt = {};
+  for (const [t, what, , kind, fill] of timeline) {
+    if (kind) continue;
+    techAt[what] = t;
+    if (fill !== undefined) fillAt[what] = fill;
+  }
   return {
     state: s,
     timeline,
@@ -189,6 +283,7 @@ function run(opts) {
     colonyAt,  // seconds at which each colony was founded
     shareAt,   // seconds at which the colonies first filled each share of the galaxy (SHARES)
     techAt,    // seconds at which each technology was researched, by name
+    fillAt,    // how full the frontier was when each drive after the hundredth colony was researched, by name
   };
 }
 
@@ -200,16 +295,17 @@ if (require.main === module) {
   };
   const o = { cps: opt('cps', 4), every: opt('every', 1), hours: opt('hours', 30), fleet: args.includes('--fleet') };
   const EE = load();
+  const E = EE.engine;
   const r = run(o);
   const hms = (sec) => (sec >= 3600 ? Math.floor(sec / 3600) + 'h ' + String(Math.floor((sec % 3600) / 60)).padStart(2, '0') + 'm'
     : Math.floor(sec / 60) + 'm ' + String(Math.floor(sec % 60)).padStart(2, '0') + 's');
   const F = EE.format;
   if (!args.includes('--quiet')) {
-    console.log('     time  event                                       materials/s          energy/s        research/s (after it)');
+    console.log('     time  event                                                     materials/s          energy/s        research/s (after it)');
     for (const [t, what, p, kind] of r.timeline) {
       const name = kind === 'colonies' ? F.short(what) + ' colonies'
         : kind === 'share' ? F.percent(what) + ' of the Milky Way' : what;
-      console.log(hms(t).padStart(9) + '  ' + name.padEnd(36) + F.num(p.materials).padStart(19) +
+      console.log(hms(t).padStart(9) + '  ' + name.padEnd(50) + F.num(p.materials).padStart(19) +
         F.num(p.energy).padStart(18) + F.num(p.research).padStart(18));
     }
   }
@@ -224,6 +320,18 @@ if (require.main === module) {
     }
   }
   console.log('Buildings: ' + owned);
+  if (r.colony100At) {
+    const s = r.state;
+    const drives = Object.keys(r.fillAt).map((name) => name.split(':')[0] + ' ' + hms(r.techAt[name]) + ' (' +
+      F.percent(r.fillAt[name]) + ' full)');
+    console.log('Drives, with how full the frontier was: ' + drives.join(', '));
+    const levels = EE.data.research.filter((t) => t.repeat).map((t) => t.name + ' ' + E.levelOf(s, t.id));
+    console.log('Repeatable research: ' + levels.join(', '));
+    const infra = EE.data.infrastructure.map((d) => d.plural + ' ' + (s.buildings[d.id] || 0));
+    const m = E.mods(s);
+    console.log('Infrastructure: ' + infra.join(', ') + '. Growth ×' + m.growth.toFixed(2) + ', range +' +
+      F.percent(m.range) + ', output ×' + ['materials', 'energy', 'research'].map((id) => m.resource[id].toPrecision(3)).join(' / '));
+  }
 }
 
 module.exports = { run };

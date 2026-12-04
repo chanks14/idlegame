@@ -1,5 +1,5 @@
-// Exodus Engine: keyboard shortcuts. M mine · B buy the most of every structure · C build a colony ship ·
-// L launch · 1-9 tabs · S save.
+// Exodus Engine: keyboard shortcuts. M mine · B buy the most of every structure (of every piece of
+// infrastructure on the Expansion tab) · C build a colony ship · L launch · 1-9 tabs · S save.
 // Ignored while typing in a field or with a modifier held; holding M down does not repeat.
 (function (EE) {
   'use strict';

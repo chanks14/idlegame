@@ -3,7 +3,7 @@
 (function (EE) {
   'use strict';
 
-  const VERSION = 4;
+  const VERSION = 5;
   const BUY_MODES = ['1', '10', 'max'];
 
   function create(now) {
@@ -16,8 +16,9 @@
       resources: { materials: 0, energy: 0, research: 0 },
       lifetime: { materials: 0, energy: 0, research: 0 },
       unlocks: { energy: false, research: false },
-      buildings: {}, // building id → number owned
+      buildings: {}, // building id → number owned (Sol's structures and the infrastructure)
       techs: {},     // technology id → true once researched
+      levels: {},    // repeatable technology id → levels researched
       seen: {},      // building id → true once it has been shown
       // Colony ships (data/fleet.js): colonies founded, ships on order in the yard (the first is being
       // built, `progress` seconds in), ships built and waiting to launch, and the automation switches.
@@ -46,6 +47,7 @@
     },
     2: (s) => s,  // 0.3.0: colony ships; the new fields start at their defaults
     3: (s) => s,  // 0.4.0: the expansion; normalize() seeds the Milky Way from the fleet's colonies
+    4: (s) => s,  // 0.5.0: repeatable research levels and infrastructure start empty
   };
 
   // The Milky Way as the colony fleet leaves it: one colony per site founded, by kind of world.
@@ -119,9 +121,11 @@
       out.resources[id] = Math.max(0, out.resources[id]);
       out.lifetime[id] = Math.max(0, out.lifetime[id]);
     }
-    const buildingIds = EE.data.sol.buildings.map((b) => b.id);
+    const buildingIds = EE.data.sol.buildings.concat(EE.data.infrastructure).map((b) => b.id);
     out.buildings = cleanMap(out.buildings, buildingIds, (n) => Number.isInteger(n) && n > 0);
-    out.techs = cleanMap(out.techs, EE.data.research.map((t) => t.id), (x) => x === true);
+    out.techs = cleanMap(out.techs, EE.data.research.filter((t) => !t.repeat).map((t) => t.id), (x) => x === true);
+    out.levels = cleanMap(out.levels, EE.data.research.filter((t) => t.repeat).map((t) => t.id), (n) => Number.isInteger(n) && n > 0);
+    for (const t of EE.data.research) if (t.repeat && t.repeat.max && out.levels[t.id] > t.repeat.max) out.levels[t.id] = t.repeat.max;
     out.seen = cleanMap(out.seen, buildingIds, (x) => x === true);
     if (!EE.format.NOTATIONS.includes(out.settings.notation)) out.settings.notation = 'named';
     if (!EE.config.AUTOSAVE_CHOICES.includes(out.settings.autosave)) out.settings.autosave = 10;

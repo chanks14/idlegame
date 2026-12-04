@@ -77,6 +77,7 @@
   let viewTab = null;
   let logSeen = -1;
   let doneOpen = false;
+  let lockedOpen = false;
   let foundedOpen = false;
   let sustainSeen = null;   // flags.selfSustaining at the last refresh (null before the first)
 
@@ -189,8 +190,9 @@
   }
 
   // ----- shared pieces -----
+  // "35%", "1.5%", "7.68%": a percentage without trailing zeros.
   function pct(frac) {
-    return F.percent(frac).replace(/\.0+%$/, '%');
+    return F.percent(frac).replace(/(\.\d*?)0+%$/, '$1%').replace(/\.%$/, '%');
   }
 
   // "50 materials/s and 10 research/s", in header order.
@@ -200,10 +202,12 @@
     return parts.length > 2 ? parts.slice(0, -1).join(', ') + ' and ' + parts[parts.length - 1] : parts.join(' and ');
   }
 
-  function effectText(e) {
+  // `live`: a drive's reach with the Drive Efficiency researched so far (for drives still to research).
+  function effectText(e, live) {
     const B = EE.engine.building;
     if (e.type === 'unlock') return 'Unlocks ' + B(e.building).plural;
     if (e.type === 'mult' && e.building) return B(e.building).plural + ' output ×' + e.x;
+    if (e.type === 'mult' && e.pct) return 'All ' + RES_NAME[e.resource] + ' output +' + pct(e.pct) + ' per level';
     if (e.type === 'mult') return 'All ' + RES_NAME[e.resource] + ' output ×' + e.x;
     if (e.type === 'mine') return 'Mine yields ×' + e.x;
     if (e.type === 'minePct') return 'Each press of Mine adds ' + pct(e.pct) + ' of your materials per second';
@@ -218,13 +222,37 @@
     if (e.type === 'autoBuild') return 'The yard orders ships by itself';
     if (e.type === 'frontier') {
       const E = EE.engine;
-      return 'Reaches ' + E.regionLine(e.ly).name + ', ' + F.distance(e.ly) + ': ' + F.short(E.systemsWithin(e.ly)) + ' star systems';
+      const ly = live ? E.driveReach(e.ly, mods()) : e.ly;
+      return 'Reaches ' + E.regionLine(e.ly).name + ': ' + F.distance(ly) + (ly > e.ly ? ' with Drive Efficiency' : '') + ', ' +
+        F.short(E.systemsWithin(ly)) + ' star systems';
     }
+    if (e.type === 'range') return 'The frontier reaches ' + pct(e.pct) + ' further per level';
+    if (e.type === 'stage') {
+      const t = EE.engine.tierOf(e.tier);
+      return 'Each ' + t.one + ' makes ' + pct(t.stages[e.stage - 1].yield) + ' of a full colony’s output';
+    }
+    if (e.type === 'growth') return e.pct ? 'Colonies spread ' + pct(e.pct) + ' faster each' : 'Colonies spread ×' + e.x + ' faster';
     return '';
   }
 
-  function effectsText(t) {
-    const parts = t.effects.map(effectText).filter(Boolean);
+  // The multipliers in effect (research and infrastructure), from the last refresh.
+  function mods() {
+    return cur.rates ? cur.rates.mods : EE.engine.mods(S());
+  }
+
+  // What the levels of a repeatable technology add up to: "+120% in total".
+  function levelsText(t, n) {
+    return t.effects.map((e) => '+' + pct(n * e.pct)).join(', ') + ' in total';
+  }
+
+  const ROMAN = ['I', 'II', 'III', 'IV', 'V'];
+  function branchName(id) {
+    const br = EE.data.branches.find((x) => x.id === id);
+    return br ? br.name : '';
+  }
+
+  function effectsText(t, live) {
+    const parts = t.effects.map((e) => effectText(e, live)).filter(Boolean);
     if (parts.length) return parts.join('. ');
     const next = EE.data.research.filter((x) => (x.needs || []).includes(t.id)).map((x) => x.name);
     return next.length ? 'Leads to ' + next.join(' and ') : '';
@@ -300,10 +328,30 @@
     return t;
   }
 
-  function anyAffordable() {
+  function anyAffordable(list) {
     const s = S();
     const E = EE.engine;
-    return EE.data.sol.buildings.some((d) => E.isVisible(s, d) && E.canPay(s.resources, E.costOf(d, s.buildings[d.id] || 0, 1)));
+    return list.some((d) => E.isVisible(s, d) && E.canPay(s.resources, E.costOf(d, s.buildings[d.id] || 0, 1)));
+  }
+
+  function maxAllButton(b, list) {
+    const all = h('button', { class: 'btn ghost', type: 'button', id: 'buy-all' }, 'Max all', h('kbd', { 'aria-hidden': 'true', text: 'B' }));
+    all.addEventListener('click', buyAll);
+    b.prop(all, 'disabled', () => !anyAffordable(list));
+    return all;
+  }
+
+  // The ×1 / ×10 / Max switch: one setting for structures, infrastructure and research levels.
+  function modeSeg(b) {
+    return h('div', { class: 'seg', role: 'group', 'aria-label': 'Amount to buy' }, EE.state.BUY_MODES.map((m) => {
+      const btn = h('button', { type: 'button', id: 'mode-' + m, text: MODE_LABEL[m] });
+      b.attr(btn, 'aria-pressed', () => S().settings.buy === m);
+      btn.addEventListener('click', () => {
+        S().settings.buy = m;
+        refresh();
+      });
+      return btn;
+    }));
   }
 
   function buildSol(el, b) {
@@ -326,21 +374,8 @@
       return;
     }
 
-    const seg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Amount to buy' }, EE.state.BUY_MODES.map((m) => {
-      const btn = h('button', { type: 'button', id: 'mode-' + m, text: MODE_LABEL[m] });
-      b.attr(btn, 'aria-pressed', () => S().settings.buy === m);
-      btn.addEventListener('click', () => {
-        S().settings.buy = m;
-        refresh();
-      });
-      return btn;
-    }));
-    const all = h('button', { class: 'btn ghost', type: 'button', id: 'buy-all' }, 'Max all', h('kbd', { 'aria-hidden': 'true', text: 'B' }));
-    all.addEventListener('click', buyAll);
-    b.prop(all, 'disabled', () => !anyAffordable());
-
     el.append(
-      h('div', { class: 'section-head' }, h('h2', { class: 'label', text: 'Structures' }), h('div', { class: 'row' }, seg, all)),
+      h('div', { class: 'section-head' }, h('h2', { class: 'label', text: 'Structures' }), h('div', { class: 'row' }, modeSeg(b), maxAllButton(b, EE.data.sol.buildings))),
       h('div', { class: 'ledger' }, vis.map((d) => buildingRow(d, b))),
     );
     if (s.unlocks.research && EE.data.sol.buildings.some((d) => !E.isAvailable(s, d))) {
@@ -373,9 +408,24 @@
   }
 
   function buyAll() {
-    const n = EE.engine.buyAll(S(), Date.now());
-    toast(n ? 'Built ' + F.int(n) + (n === 1 ? ' structure.' : ' structures.') : 'Nothing is affordable yet.');
+    const s = S();
+    if (s.ui.tab === 'expansion' && EE.engine.expansionOpen(s)) {
+      const list = EE.data.infrastructure;
+      const before = list.map((d) => s.buildings[d.id] || 0);
+      EE.engine.buyAll(s, Date.now(), list);
+      const got = list.map((d, i) => [d, (s.buildings[d.id] || 0) - before[i]]).filter(([, n]) => n > 0);
+      toast(got.length ? 'Built ' + and(got.map(([d, n]) => F.int(n) + ' ' + (n === 1 ? d.name : d.plural))) + '.'
+        : 'No infrastructure is affordable yet.');
+    } else {
+      const n = EE.engine.buyAll(s, Date.now());
+      toast(n ? 'Built ' + F.int(n) + (n === 1 ? ' structure.' : ' structures.') : 'Nothing is affordable yet.');
+    }
     refresh();
+  }
+
+  // "a, b and c"
+  function and(parts) {
+    return parts.length > 1 ? parts.slice(0, -1).join(', ') + ' and ' + parts[parts.length - 1] : parts.join('');
   }
 
   const reduceMotion = typeof matchMedia === 'function' ? matchMedia('(prefers-reduced-motion: reduce)') : null;
@@ -584,15 +634,46 @@
     return ly;
   }
 
-  // The next FTL drive: the first technology that moves the frontier past where it is.
+  // The next FTL drive: the first one not researched yet.
   function nextDrive(s) {
-    const f = EE.engine.frontier(s);
-    return EE.data.research.find((t) => !s.techs[t.id] && reachOf(t) > f) || null;
+    return EE.data.research.find((t) => !s.techs[t.id] && reachOf(t) > 0) || null;
   }
 
   function expansionSig(s) {
     const d = nextDrive(s);
-    return EE.engine.frontier(s) + (d ? d.id : '');
+    return EE.engine.frontier(s) + (d ? d.id : '') + EE.data.infrastructure.map((x) => (EE.engine.isAvailable(s, x) ? 1 : 0)).join('');
+  }
+
+  // "Stage II: Rotating Cylinders · 35% yield" for the stage a kind of world has reached.
+  function stageText(t) {
+    const E = EE.engine;
+    if (t.stages.length < 2) return t.stages[0].name + ' · full yield';
+    const n = E.stageOf(t, mods());
+    return 'Stage ' + ROMAN[n - 1] + ': ' + t.stages[n - 1].name + ' · ' + pct(E.yieldOf(t, mods())) + ' yield';
+  }
+
+  // A piece of infrastructure: what one adds to growth, what they add together, the price and Buy.
+  function infraRow(def, b) {
+    const id = def.id;
+    const E = EE.engine;
+    const owned = () => S().buildings[id] || 0;
+    const btn = h('button', { class: 'btn', type: 'button', id: 'buy-' + id, 'aria-describedby': 'name-' + id });
+    b.text(btn, () => (planOf(id).count > 1 ? 'Buy ' + F.int(planOf(id).count) : 'Buy'));
+    b.prop(btn, 'disabled', () => !planOf(id).ok);
+    btn.addEventListener('click', () => {
+      const s = S();
+      if (E.buy(s, id, s.settings.buy, Date.now())) refresh();
+    });
+    return h('div', { class: 'item', id: 'b-' + id },
+      b.text(h('span', { class: 'n' }), () => F.int(owned())),
+      h('div', { class: 'what' },
+        h('h3', { id: 'name-' + id }, def.name, h('span', { class: 'where', text: ' · ' + def.where })),
+        h('p', { class: 'about', text: def.about })),
+      h('div', { class: 'nums' },
+        h('p', { class: 'out', text: def.effects.map(effectText).join('. ') }),
+        b.text(h('p', { class: 'total' }), () => (owned() ? def.effects.map((e) => '+' + pct(owned() * e.pct)).join(', ') + ' growth in total' : '')),
+        priceView(b, Object.keys(def.cost), () => planOf(id).cost)),
+      btn);
   }
 
   function buildExpansion(el, b) {
@@ -631,14 +712,18 @@
         E.regionLine(reachOf(drive)).name + '.');
     }
     b.prop(full, 'hidden', () => !drive || cur.fill.seconds > 0);
+    const range = mods().range;
     const rows = [
       ['Frontier', () => F.distance(ly) + ' from Sol'],
+      range > 0 && ['Drive Efficiency', () => '+' + pct(mods().range) + ' range'],
       ['Star systems in reach', () => F.int(E.systemsWithin(ly))],
       ['Room for colonies', () => F.int(cur.fill.reach)],
       ['Filled', () => pct(filled())],
       ['Growth', () => (cur.colonies > 0 ? pct((cur.growth / cur.colonies) * 60) : '0%') + ' a minute'],
+      ['Top growth', () => pct(E.growthRate(S(), mods()) * 60) + ' a minute' +
+        (mods().growth > 1 + 1e-9 ? ' (×' + mods().growth.toFixed(2) + ')' : '')],
       ['Nearly full in', () => (cur.fill.seconds > 0 ? F.time(Math.ceil(cur.fill.seconds)) : 'Full')],
-      drive && ['Next drive', () => drive.name.split(':')[0] + ', to ' + F.distance(reachOf(drive))],
+      drive && ['Next drive', () => drive.name.split(':')[0] + ', to ' + F.distance(E.driveReach(reachOf(drive), mods()))],
     ].filter(Boolean);
     el.append(
       h('h2', { class: 'label section-head', text: 'Frontier' }),
@@ -647,15 +732,25 @@
         h('tr', null, h('th', { scope: 'row', text: label }), b.text(h('td'), fn)))))),
     );
 
-    // Colonies by kind of world.
-    const worlds = EE.data.tiers.map((t) => {
-      const st = t.stages[0];
-      const stage = t.stages.length > 1 ? 'Stage I: ' + st.name + ' · ' + pct(E.yieldOf(t)) + ' yield' : st.name + ' · full yield';
-      return h('tr', { id: 'world-' + t.id },
-        h('th', { scope: 'row' }, h('span', { text: t.name }), h('span', { class: 'note2', text: stage })),
-        b.text(h('td'), () => F.int(local.counts[t.id])),
-        b.text(h('td', { class: 'dim' }), () => 'of ' + F.int(local.room[t.id])));
-    });
+    // Infrastructure: bought with materials, each piece makes the colonies spread faster.
+    const infra = EE.data.infrastructure.filter((d) => E.isAvailable(s, d));
+    if (infra.length) {
+      el.append(
+        h('div', { class: 'section-head' }, h('h2', { class: 'label', text: 'Infrastructure' }),
+          h('div', { class: 'row' }, modeSeg(b), maxAllButton(b, EE.data.infrastructure))),
+        h('div', { class: 'ledger' }, infra.map((d) => infraRow(d, b))),
+      );
+    }
+    if (infra.length < EE.data.infrastructure.length) {
+      el.append(h('p', { class: 'dim', text: infra.length ? 'More infrastructure unlocks through Industry research.'
+        : 'Industry research unlocks infrastructure that makes the colonies spread faster.' }));
+    }
+
+    // Colonies by kind of world, with the terraforming stage each kind has reached.
+    const worlds = EE.data.tiers.map((t) => h('tr', { id: 'world-' + t.id },
+      h('th', { scope: 'row' }, h('span', { text: t.name }), b.text(h('span', { class: 'note2' }), () => stageText(t))),
+      b.text(h('td'), () => F.int(local.counts[t.id])),
+      b.text(h('td', { class: 'dim' }), () => 'of ' + F.int(local.room[t.id]))));
     el.append(
       h('h2', { class: 'label section-head', text: 'Worlds' }),
       h('div', { class: 'scroll' }, h('table', { class: 'stats named', id: 'worlds' }, h('tbody', null, worlds))),
@@ -688,8 +783,36 @@
     return EE.data.research.map((t) => (s.techs[t.id] ? 2 : E.techAvailable(s, t) ? 1 : 0)).join('');
   }
 
+  // A dot on the tab when a technology can be researched. Repeatable levels do not count: once they
+  // open, one is nearly always affordable.
   function researchReady(s) {
-    return EE.data.research.some((t) => EE.engine.canResearch(s, t.id));
+    return EE.data.research.some((t) => !t.repeat && EE.engine.canResearch(s, t.id));
+  }
+
+  // What one press of Research gets for a repeatable technology in the current buy mode.
+  function levelPlanOf(t) {
+    const key = 'level:' + t.id;
+    if (!cur.plans[key]) cur.plans[key] = EE.engine.levelPlan(S(), t, S().settings.buy);
+    return cur.plans[key];
+  }
+
+  // The technologies of each branch that are in `list`, in branch order.
+  function byBranch(list) {
+    return EE.data.branches.map((br) => ({ br, list: list.filter((t) => t.branch === br.id) })).filter((g) => g.list.length);
+  }
+
+  function costSize(cost) {
+    let n = 0;
+    for (const r of Object.keys(cost)) n += cost[r];
+    return n;
+  }
+
+  // "Needs FTL III and Automated Seed Foundries": what a locked technology still waits for.
+  function needsText(t) {
+    const s = S();
+    const missing = (t.needs || []).filter((n) => !s.techs[n]).map((n) => EE.engine.tech(n).name);
+    if (t.needsFlag && !s.flags[t.needsFlag]) missing.push(FLAG_WAIT[t.needsFlag] || 'a later milestone');
+    return 'Needs ' + and(missing);
   }
 
   function buildResearch(el, b) {
@@ -702,28 +825,42 @@
         b.text(h('span', { class: 'dim' }), () => (S().fleet.founded ? ' from institutes, laboratories and colonies' : ' from institutes and laboratories'))),
     );
 
-    const open = EE.data.research.filter((t) => E.techAvailable(s, t))
-      .sort((x, y) => (x.cost.research || 0) - (y.cost.research || 0));
-    const done = EE.data.research.filter((t) => s.techs[t.id]);
+    const ready = (t) => (t.needs || []).every((n) => s.techs[n]) && (!t.needsFlag || !!s.flags[t.needsFlag]);
+    const once = EE.data.research.filter((t) => !t.repeat);
+    const open = once.filter((t) => E.techAvailable(s, t)).sort((x, y) => costSize(x.cost) - costSize(y.cost));
+    const done = once.filter((t) => s.techs[t.id]);
     // Technologies whose research is done but that wait for a milestone (data/research.js needsFlag).
-    const waiting = EE.data.research.filter((t) => !done.includes(t) && !open.includes(t) && (t.needs || []).every((n) => s.techs[n]));
-    const locked = EE.data.research.length - open.length - done.length - waiting.length;
+    const waiting = once.filter((t) => !s.techs[t.id] && !ready(t) && (t.needs || []).every((n) => s.techs[n]));
+    const repeat = EE.data.research.filter((t) => t.repeat && ready(t));
+    const locked = EE.data.research.filter((t) => !s.techs[t.id] && !ready(t) && !waiting.includes(t));
 
     if (open.length) {
       el.append(h('h2', { class: 'label section-head', text: 'Available' }), h('div', { class: 'ledger' }, open.map((t) => techRow(t, b))));
-    } else if (!locked && !waiting.length) {
+    } else if (!locked.length && !waiting.length && !repeat.some((t) => E.techAvailable(s, t))) {
       el.append(h('p', { class: 'note', text: 'Everything known has been researched.' }));
     }
     for (const t of waiting) {
       el.append(h('p', { class: 'note', text: t.name + ' opens with ' + (FLAG_WAIT[t.needsFlag] || 'a later milestone') + '.' }));
     }
-    if (locked) {
-      el.append(h('p', { class: 'dim', text: locked + (locked === 1 ? ' more technology needs' : ' more technologies need') + ' earlier research first.' }));
+    if (repeat.length) {
+      el.append(
+        h('div', { class: 'section-head' }, h('h2', { class: 'label', text: 'Repeatable' }), modeSeg(b)),
+        h('div', { class: 'ledger' }, repeat.map((t) => repeatRow(t, b))),
+      );
+    }
+    if (locked.length) {
+      const det = h('details', { class: 'done', id: 'locked', open: lockedOpen },
+        h('summary', { text: 'Locked (' + locked.length + ')' }),
+        byBranch(locked).flatMap((g) => [h('h3', { text: g.br.name }),
+          h('ul', null, g.list.map((t) => h('li', null, h('span', { text: t.name }), h('span', { class: 'dim', text: needsText(t) }))))]));
+      det.addEventListener('toggle', () => { lockedOpen = det.open; });
+      el.append(det);
     }
     if (done.length) {
       const det = h('details', { class: 'done', id: 'done', open: doneOpen },
         h('summary', { text: 'Researched (' + done.length + ')' }),
-        h('ul', null, done.map((t) => h('li', null, h('span', { text: t.name }), h('span', { class: 'dim', text: effectsText(t) })))));
+        byBranch(done).flatMap((g) => [h('h3', { text: g.br.name }),
+          h('ul', null, g.list.map((t) => h('li', null, h('span', { text: t.name }), h('span', { class: 'dim', text: effectsText(t) }))))]));
       det.addEventListener('toggle', () => { doneOpen = det.open; });
       el.append(det);
     }
@@ -737,16 +874,44 @@
       if (!E.research(S(), t.id, Date.now())) return;
       const reach = t.effects.find((e) => e.type === 'frontier');
       if (t.id === 'ftl1') toast('FTL I is complete.');
-      else if (reach) toast('The frontier reaches ' + E.regionLine(reach.ly).name + '.');
+      else if (reach) toast('The frontier reaches ' + E.regionLine(E.frontier(S())).name + '.');
       refresh();
     });
     return h('div', { class: 'item tech', id: 't-' + t.id },
       h('div', { class: 'what' },
-        h('h3', { id: 'tname-' + t.id, text: t.name }),
+        h('h3', { id: 'tname-' + t.id }, t.name, h('span', { class: 'where', text: ' · ' + branchName(t.branch) })),
         h('p', { class: 'about', text: t.about })),
       h('div', { class: 'nums' },
-        h('p', { class: 'out', text: effectsText(t) }),
+        b.text(h('p', { class: 'out' }), () => effectsText(t, true)),
         priceView(b, Object.keys(t.cost), () => t.cost)),
+      btn);
+  }
+
+  // A repeatable technology: levels so far, what each adds and they add together, the price of the
+  // levels one press buys, and Research.
+  function repeatRow(t, b) {
+    const E = EE.engine;
+    const id = t.id;
+    const level = () => E.levelOf(S(), id);
+    const maxed = () => !!t.repeat.max && level() >= t.repeat.max;
+    const btn = h('button', { class: 'btn', type: 'button', id: 'research-' + id, 'aria-describedby': 'tname-' + id });
+    b.text(btn, () => (maxed() ? 'Maxed' : levelPlanOf(t).count > 1 ? 'Research ' + F.int(levelPlanOf(t).count) : 'Research'));
+    b.prop(btn, 'disabled', () => maxed() || !levelPlanOf(t).ok);
+    btn.addEventListener('click', () => {
+      const s = S();
+      if (E.research(s, id, Date.now(), s.settings.buy)) refresh();
+    });
+    const price = priceView(b, Object.keys(t.cost), () => levelPlanOf(t).cost);
+    for (const p of price) b.prop(p, 'hidden', maxed);
+    return h('div', { class: 'item', id: 't-' + id },
+      b.text(h('span', { class: 'n', title: 'Levels' }), () => F.int(level())),
+      h('div', { class: 'what' },
+        h('h3', { id: 'tname-' + id }, t.name, h('span', { class: 'where', text: ' · ' + branchName(t.branch) })),
+        h('p', { class: 'about', text: t.about })),
+      h('div', { class: 'nums' },
+        h('p', { class: 'out', text: effectsText(t) + (t.repeat.max ? ', up to ' + t.repeat.max + ' levels' : '') }),
+        b.text(h('p', { class: 'total' }), () => (level() ? levelsText(t, level()) : '')),
+        price),
       btn);
   }
 
@@ -757,7 +922,9 @@
 
   function buildStats(el, b) {
     const s = S();
-    const techs = () => EE.data.research.filter((t) => S().techs[t.id]).length;
+    const once = EE.data.research.filter((t) => !t.repeat);
+    const techs = () => once.filter((t) => S().techs[t.id]).length;
+    const levels = () => EE.data.research.reduce((n, t) => n + EE.engine.levelOf(S(), t.id), 0);
     const rows = [
       ['Time played', () => F.time(S().time.cycle)],
       ['Time simulated while away', () => F.time(S().stats.offlineSeconds)],
@@ -775,7 +942,8 @@
       ['Materials mined by hand', () => F.int(S().stats.mined)],
       ['Mine presses', () => F.int(S().stats.minePresses)],
       ['Structures built', () => F.int(S().stats.built)],
-      s.unlocks.research && ['Technologies researched', () => techs() + ' of ' + EE.data.research.length],
+      s.unlocks.research && ['Technologies researched', () => techs() + ' of ' + once.length],
+      s.flags.selfSustaining && ['Levels of repeatable research', () => F.int(levels())],
       ['Game started', () => new Date(S().created).toLocaleDateString([], { year: 'numeric', month: 'short', day: 'numeric' })],
     ].filter(Boolean);
     el.append(
@@ -898,6 +1066,7 @@
         field('reset-confirm', 'Confirmation', confirmIn),
         h('div', { class: 'row' }, resetBtn)),
       h('p', { class: 'dim keys', text: 'Keys: M mine · B buy the most of every structure' +
+        (EE.engine.expansionOpen(s) ? ' (on the Expansion tab, of every piece of infrastructure)' : '') +
         (EE.engine.fleetOpen(s) ? ' · C build a colony ship · L launch' : '') + ' · 1 to ' + visibleTabs().length + ' switch tabs · S save' }),
     );
   }
