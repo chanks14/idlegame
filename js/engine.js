@@ -20,15 +20,18 @@
     return techMap[id];
   }
 
-  // ----- multipliers from research and infrastructure -----
+  // ----- multipliers from research, infrastructure and the Ark tree -----
   // Effects with x multiply once. Effects with pct count every level of repeatable research and every
-  // piece of infrastructure: they add up, and the sum multiplies (1 + sum).
+  // piece of infrastructure: they add up, and the sum multiplies (1 + sum). Ark upgrades (data/ark.js)
+  // apply once per level: x multiplies again each level, and the Ark's growth shares make a pool of their own.
   function mods(s) {
+    const IG = EE.data.intergalactic;
     const m = {
       building: {}, resource: { materials: 1, energy: 1, research: 1 }, mine: 1, minePct: 0, autoMine: 0,
       colony: { materials: 1, energy: 1, research: 1 },
       hull: 1, build: 1, launch: 1, queue: EE.data.fleet.queue, autoLaunch: false, autoBuild: false,
       frontier: 0, growth: 1, range: 0, stage: {},
+      supply: 0, branching: IG.branching, seeds: IG.seeds, jumpCost: 1, offline: 0, autoBuy: false, autoJump: false,
     };
     const add = { materials: 0, energy: 0, research: 0, growth: 0, range: 0 };
     const apply = (e, n) => {
@@ -47,6 +50,7 @@
       else if (e.type === 'stage') m.stage[e.tier] = Math.max(m.stage[e.tier] || 1, e.stage);
       else if (e.type === 'growth' && e.pct) add.growth += e.pct * n;
       else if (e.type === 'growth') m.growth *= e.x;
+      else if (e.type === 'supply') m.supply += e.rate;
     };
     for (const t of EE.data.research) {
       const n = t.repeat ? levelOf(s, t.id) : s.techs[t.id] ? 1 : 0;
@@ -56,9 +60,27 @@
       const n = s.buildings[def.id] || 0;
       if (n) for (const e of def.effects) apply(e, n);
     }
+    let arkGrowth = 0;
+    let supplyX = 1;
+    const levels = (s.ark && s.ark.levels) || {};
+    for (const def of EE.data.ark) {
+      const n = levels[def.id] || 0;
+      if (!n) continue;
+      for (const e of def.effects) {
+        if (e.type === 'branching') m.branching += e.add * n;
+        else if (e.type === 'seeds') m.seeds *= Math.pow(e.x, n);
+        else if (e.type === 'supply') supplyX *= Math.pow(e.x, n);
+        else if (e.type === 'output') for (const r of EE.data.resourceIds) m.resource[r] *= Math.pow(e.x, n);
+        else if (e.type === 'growth') arkGrowth += e.pct * n;
+        else if (e.type === 'jumpCost') m.jumpCost *= Math.pow(e.x, n);
+        else if (e.type === 'offline') m.offline += e.hours * 3600 * n;
+        else if (e.type === 'autoBuy' || e.type === 'autoJump') m[e.type] = true;
+      }
+    }
     for (const r of EE.data.resourceIds) m.resource[r] *= 1 + add[r];
-    m.growth *= 1 + add.growth;
+    m.growth *= (1 + add.growth) * (1 + arkGrowth);
     m.range = add.range;
+    m.supply *= supplyX;
     return m;
   }
 
@@ -174,7 +196,20 @@
     s.time.cycle += dt;
     s.time.total += dt;
     fleetTick(s, dt, r.mods);
-    if (grown) logGrowth(s, grown.from, grown.to);
+    if (grown) logGrowth(s, grown);
+    arkTick(s, r.mods);
+  }
+
+  // The Ark's automation, offline too: infrastructure builds itself, and the next wave launches as soon as
+  // its research is paid for.
+  function arkTick(s, m) {
+    if (m.autoBuy && s.ark.autoBuy) buyAll(s, undefined, EE.data.infrastructure);
+    if (m.autoJump && s.ark.autoJump) jump(s, undefined, m);
+  }
+
+  // The most time away that is simulated: the base cap plus the Ark's Long Watch.
+  function offlineCap(s) {
+    return C.OFFLINE_CAP_SECONDS + mods(s).offline;
   }
 
   // Simulates `seconds` in at most `maxSteps` equal steps. Production only changes when the
@@ -486,10 +521,11 @@
 
 
   // ----- the expansion (data/galaxy.js) -----
-  // From the hundredth colony on, colonies are buckets per kind of world in each wave of galaxies (one
-  // wave, the Milky Way, until intergalactic travel). A bucket's room is the star systems within the
-  // frontier times its worlds per system; the colonies of a wave grow logistically toward the wave's
-  // room, and new colonies go to each kind in proportion to its free room.
+  // From the hundredth colony on, colonies are buckets per kind of world in each wave of galaxies: the Milky
+  // Way, then one wave per intergalactic jump. Every galaxy counts as the size of the Milky Way, and the
+  // frontier reaches as far in each. A bucket's room is the star systems within the frontier times its
+  // worlds per system; the colonies of a wave grow logistically toward the wave's room, fed by the colonists
+  // older waves send (supply), and new colonies go to each kind in proportion to its free room.
 
   // The frontier radius in light-years: the best FTL drive researched, stretched by Drive Efficiency,
   // never past the far rim of the galaxy.
@@ -531,23 +567,40 @@
     return EE.data.galaxy.growth * (m || mods(s)).growth;
   }
 
+  function galaxiesHeld(s) {
+    let n = 0;
+    for (const w of s.expansion.waves) n += w.galaxies;
+    return n;
+  }
+
   // Room for colonies of each kind, over all waves, within the frontier.
   function room(s, m) {
     const sys = systemsWithin(frontier(s, m));
-    let galaxies = 0;
-    for (const w of s.expansion.waves) galaxies += w.galaxies;
+    const galaxies = galaxiesHeld(s);
     const out = {};
     for (const t of EE.data.tiers) out[t.id] = galaxies * sys * t.perSystem;
     return out;
   }
 
-  // Room for colonies in every galaxy held, frontier or not: what "settled" is measured against.
-  function galaxyRoom(s) {
-    let galaxies = 0;
-    for (const w of s.expansion.waves) galaxies += w.galaxies;
+  // Room for colonies in one whole galaxy.
+  function roomPerGalaxy() {
     let per = 0;
     for (const t of EE.data.tiers) per += t.perSystem;
-    return galaxies * EE.data.galaxy.systems * per;
+    return EE.data.galaxy.systems * per;
+  }
+
+  // Room for colonies in every galaxy held, frontier or not: what "settled" is measured against.
+  function galaxyRoom(s) {
+    return galaxiesHeld(s) * roomPerGalaxy();
+  }
+
+  // The share of the Milky Way (the first wave) settled.
+  function milkyWayShare(s) {
+    const w = s.expansion.waves[0];
+    if (!w) return 0;
+    let n = 0;
+    for (const t of EE.data.tiers) n += w.colonies[t.id] || 0;
+    return n / roomPerGalaxy();
   }
 
   // One wave's colonies, free room and how far they can grow (colonies plus free room).
@@ -565,27 +618,62 @@
     return { n, free, freeBy, reach: n + free };
   }
 
-  // Grows every wave for dt seconds (closed-form logistic). Returns the colonies before and after,
-  // and area: the integral over the step of colonies above their starting count.
+  // Every wave's state (as waveState, plus `wave` itself) and `a`, the supply it receives: m.supply
+  // colonists a second for every colony in the waves before it.
+  function waveStates(s, m) {
+    const mm = m || mods(s);
+    const sys = systemsWithin(frontier(s, mm));
+    let older = 0;
+    return s.expansion.waves.map((w) => {
+      const ws = waveState(w, sys);
+      ws.wave = w;
+      ws.a = mm.supply * older;
+      older += ws.n;
+      return ws;
+    });
+  }
+
+  // One wave's growth over t seconds in closed form. dC/dt = (gC + a)(1 − C/K): C colonies, K the most
+  // the wave holds, a the supply. With u = C + a/g this is a logistic in u, with rate g(K + a/g)/K and
+  // room K + a/g. Returns the colonies gained and `area`, the integral over the t seconds of the colonies
+  // above their starting count.
+  function waveGrowth(n, free, g, a, t) {
+    if (!(free > 0) || !(t > 0) || !(g > 0) || !(n > 0 || a > 0)) return { gain: 0, area: 0 };
+    const K = n + free;
+    const c = a > 0 ? a / g : 0;
+    const u0 = n + c;
+    const K2 = K + c;
+    const rt = ((g * K2) / K) * t;
+    if (rt > 700) return { gain: free, area: Math.max(0, free * t - (K / g) * Math.log(K2 / u0)) };  // long since full
+    const k = Math.expm1(rt);
+    const gain = Math.min(free, (u0 * k * free) / (K2 + u0 * k));
+    const area = (K / g) * Math.log1p((u0 * k) / K2) - u0 * t;
+    return { gain, area: Math.min(gain * t, Math.max(0, area)) };
+  }
+
+  // New colonies per second in one wave right now.
+  function waveRate(ws, g) {
+    return ws.reach > 0 ? ((g * ws.n + ws.a) * ws.free) / ws.reach : 0;
+  }
+
+  // Grows every wave for dt seconds. Returns the colonies before and after, the area (the integral over the
+  // step of colonies above their starting count) and the Milky Way's colonies before and after (`home`).
   function expansionTick(s, dt, m) {
     if (!expansionOpen(s) || !(dt > 0)) return null;
-    const g = growthRate(s, m);
-    const sys = systemsWithin(frontier(s, m));
-    const out = { from: 0, to: 0, area: 0 };
-    for (const w of s.expansion.waves) {
-      const ws = waveState(w, sys);
-      out.from += ws.n;
-      let gain = 0;
-      if (ws.n > 0 && ws.free > 0 && g > 0) {
-        const k = Math.expm1(g * dt);
-        gain = Math.min(ws.free, (ws.n * k * ws.free) / (ws.reach + ws.n * k));
-        const area = (ws.reach / g) * Math.log1p((ws.n * k) / ws.reach) - ws.n * dt;
-        out.area += Math.min(gain * dt, Math.max(0, area));
+    const mm = m || mods(s);
+    const g = growthRate(s, mm);
+    const out = { from: 0, to: 0, area: 0, home: null };
+    for (const ws of waveStates(s, mm)) {
+      const { gain, area } = waveGrowth(ws.n, ws.free, g, ws.a, dt);
+      if (gain > 0) {
         for (const t of EE.data.tiers) {
-          if (ws.freeBy[t.id] > 0) w.colonies[t.id] = (w.colonies[t.id] || 0) + (gain * ws.freeBy[t.id]) / ws.free;
+          if (ws.freeBy[t.id] > 0) ws.wave.colonies[t.id] = (ws.wave.colonies[t.id] || 0) + (gain * ws.freeBy[t.id]) / ws.free;
         }
       }
+      if (!out.home) out.home = { from: ws.n, to: ws.n + gain };
+      out.from += ws.n;
       out.to += ws.n + gain;
+      out.area += area;
     }
     return out;
   }
@@ -593,56 +681,85 @@
   // New colonies per second right now.
   function colonyGrowth(s, m) {
     if (!expansionOpen(s)) return 0;
-    const g = growthRate(s, m);
-    const sys = systemsWithin(frontier(s, m));
+    const mm = m || mods(s);
+    const g = growthRate(s, mm);
     let rate = 0;
-    for (const w of s.expansion.waves) {
-      const ws = waveState(w, sys);
-      if (ws.reach > 0) rate += (g * ws.n * ws.free) / ws.reach;
-    }
+    for (const ws of waveStates(s, mm)) rate += waveRate(ws, g);
     return rate;
   }
 
   // Colonies now and the most the frontier holds, over all waves.
   function frontierTotals(s, m) {
-    const sys = systemsWithin(frontier(s, m));
     let n = 0;
     let reach = 0;
-    for (const w of s.expansion.waves) {
-      const ws = waveState(w, sys);
+    for (const ws of waveStates(s, m)) {
       n += ws.n;
       reach += ws.reach;
     }
     return { n, reach };
   }
 
+  // The first time t (within a twentieth of a second) at which ok(t) holds, for an ok that keeps holding
+  // once it does; Infinity if that is more than about a million years away. `guess` is a time to start from.
+  function firstTime(ok, guess) {
+    let hi = guess > 0 && Number.isFinite(guess) ? guess : 3600;
+    for (let i = 0; i < 40 && !ok(hi); i++) hi *= 2;
+    if (!ok(hi)) return Infinity;
+    let lo = 0;
+    for (let i = 0; i < 90 && hi - lo > 0.05; i++) {
+      const mid = (lo + hi) / 2;
+      if (ok(mid)) hi = mid;
+      else lo = mid;
+    }
+    return hi;
+  }
+
   // Colonies, the most the frontier holds, and the seconds until they reach `share` of it (0 if they
-  // already have, Infinity if they cannot grow).
+  // already have, Infinity if they cannot grow). Each wave's supply stays as it is now.
   function frontierFill(s, m, share) {
-    const { n, reach } = frontierTotals(s, m);
+    const mm = m || mods(s);
+    const g = growthRate(s, mm);
+    const list = waveStates(s, mm);
+    let n = 0;
+    let reach = 0;
+    for (const ws of list) {
+      n += ws.n;
+      reach += ws.reach;
+    }
     const target = (share || 0.99) * reach;
-    const g = growthRate(s, m);
     let seconds = 0;
-    if (n < target) seconds = n > 0 && g > 0 && target < reach ? Math.log((target / (reach - target)) / (n / (reach - n))) / g : Infinity;
+    if (n < target) {
+      const at = (t) => {
+        let c = 0;
+        for (const ws of list) c += ws.n + waveGrowth(ws.n, ws.free, g, ws.a, t).gain;
+        return c >= target * (1 - 1e-12);
+      };
+      seconds = firstTime(at);
+    }
     return { colonies: n, reach, seconds };
   }
 
   // How production will rise as the colonies grow toward the frontier: colonies now, the most the
-  // frontier holds, g, and production per extra colony. null when there is no growth to count on.
-  // `r` is rates(s).
+  // frontier holds, g, the waves that can grow, and production per extra colony. null when there is no
+  // growth to count on. `r` is rates(s).
   function growthModel(s, r) {
     if (!expansionOpen(s)) return null;
     const g = growthRate(s, r.mods);
-    const { n, reach } = frontierTotals(s, r.mods);
-    if (!(reach > n) || !(n > 0) || !(g > 0)) return null;
+    const all = waveStates(s, r.mods);
+    const waves = all.filter((ws) => ws.free > 0 && (ws.n > 0 || ws.a > 0));
+    if (!waves.length || !(g > 0)) return null;
+    let n = 0;
+    let reach = 0;
+    for (const ws of all) {
+      n += ws.n;
+      reach += ws.reach;
+    }
     // Production per extra colony: the rates with a few more colonies, spread the way growth spreads them.
-    const sys = systemsWithin(frontier(s, r.mods));
     const saved = s.expansion.waves.map((w) => Object.assign({}, w.colonies));
     const d = Math.max(1, n * 1e-6);  // production is linear in the colonies, so any step size will do
     const free = reach - n;
-    for (const w of s.expansion.waves) {
-      const ws = waveState(w, sys);
-      for (const id of Object.keys(ws.freeBy)) w.colonies[id] = (w.colonies[id] || 0) + (d * ws.freeBy[id]) / free;
+    for (const ws of all) {
+      for (const id of Object.keys(ws.freeBy)) ws.wave.colonies[id] = (ws.wave.colonies[id] || 0) + (d * ws.freeBy[id]) / free;
     }
     let more;
     try {
@@ -652,7 +769,7 @@
     }
     const slope = {};
     for (const id of Object.keys(more)) slope[id] = (more[id] - r.prod[id]) / d;
-    return { n, reach, g, slope };
+    return { n, reach, g, slope, waves: waves.map((ws) => ({ n: ws.n, free: ws.free, a: ws.a })) };
   }
 
   // Seconds until `cost` is affordable while the colonies keep growing toward the frontier.
@@ -661,21 +778,16 @@
     const flat = eta(s.resources, cost, r.prod);
     const gm = model === undefined ? growthModel(s, r) : model;
     if (!(flat > 0) || !gm) return flat;
-    const above = (t) => (gm.reach / gm.g) * Math.log1p((gm.n * Math.expm1(gm.g * t)) / gm.reach) - gm.n * t;
+    const above = (t) => {
+      let a = 0;
+      for (const w of gm.waves) a += waveGrowth(w.n, w.free, gm.g, w.a, t).area;
+      return a;
+    };
     const enough = (t) => {
       const a = above(t);
       return Object.keys(cost).every((id) => (s.resources[id] || 0) + r.prod[id] * t + gm.slope[id] * a >= cost[id] * (1 - 1e-9));
     };
-    let hi = Number.isFinite(flat) ? flat : 3600;
-    for (let i = 0; i < 60 && !enough(hi); i++) hi *= 2;
-    if (!enough(hi)) return Infinity;
-    let lo = 0;
-    for (let i = 0; i < 50 && hi - lo > 0.05; i++) {
-      const mid = (lo + hi) / 2;
-      if (enough(mid)) hi = mid;
-      else lo = mid;
-    }
-    return hi;
+    return firstTime(enough, flat);
   }
 
   function regionLine(ly) {
@@ -694,16 +806,174 @@
       (past.length ? ', past ' + past.join(' and ') : '') + ': ' + EE.format.short(systemsWithin(to)) + ' star systems in reach.', now);
   }
 
-  // Log lines as the colonies pass each power of ten from a thousand, and each share of the galaxy.
-  function logGrowth(s, from, to, now) {
-    if (!(to > from)) return;
-    for (let n = 1000; n <= to; n *= 10) {
-      if (from < n) EE.state.log(s, EE.format.short(n) + ' colonies.', now);
+  // Log lines as the colonies pass each power of ten from a thousand, and as the Milky Way passes each
+  // share settled. `grown` is what expansionTick returned.
+  function logGrowth(s, grown, now) {
+    if (grown.to > grown.from) {
+      for (let n = 1000; n <= grown.to; n *= 10) {
+        if (grown.from < n) EE.state.log(s, EE.format.short(n) + ' colonies.', now);
+      }
     }
-    const all = galaxyRoom(s);
+    const h = grown.home;
+    if (!h || !(h.to > h.from)) return;
+    const all = roomPerGalaxy();
     for (const mark of EE.data.galaxy.shares) {
-      if (from < mark.at * all && to >= mark.at * all) EE.state.log(s, mark.log, now);
+      if (h.from < mark.at * all && h.to >= mark.at * all) EE.state.log(s, mark.log, now);
     }
+  }
+
+  // ----- intergalactic jumps (data/intergalactic.js) -----
+  // Once FTL IX puts the whole Milky Way in reach, each jump sends seed arks to a new wave of galaxies:
+  // Andromeda first, then B (the branching factor) for every galaxy of the newest wave. A jump costs research
+  // for every galaxy held, resets nothing, and grants Ark Cores for the Ark tree (data/ark.js).
+  function jumpOpen(s) {
+    return expansionOpen(s) && !!s.techs[EE.data.intergalactic.needs];
+  }
+
+  // Jumps made so far: every wave after the Milky Way.
+  function jumps(s) {
+    return Math.max(0, s.expansion.waves.length - 1);
+  }
+
+  // Galaxies in the next wave: one for the first jump, then B for every galaxy of the newest wave, never
+  // more than the galaxies of the observable universe not held yet.
+  function nextWaveSize(s, m) {
+    const waves = s.expansion.waves;
+    if (!waves.length) return 0;
+    const size = waves.length === 1 ? 1 : waves[waves.length - 1].galaxies * (m || mods(s)).branching;
+    return Math.max(0, Math.min(size, EE.data.intergalactic.universe - galaxiesHeld(s)));
+  }
+
+  // The next jump's price: research for every galaxy held, ×costGrowth for every jump already made.
+  function jumpCost(s, m) {
+    const IG = EE.data.intergalactic;
+    const c = IG.cost;
+    const k = galaxiesHeld(s) * Math.pow(IG.costGrowth || 1, jumps(s)) * (m || mods(s)).jumpCost;
+    const out = {};
+    for (const r of Object.keys(c)) out[r] = c[r] * k;
+    return out;
+  }
+
+  // Ark Cores for a jump to a wave of `size` galaxies.
+  function coresFor(size) {
+    const c = EE.data.intergalactic.cores;
+    return c.base + Math.floor(Math.log10(size + 1) * c.perDecade + 1e-9);
+  }
+
+  // Why the next jump cannot be made right now ('' when it can, apart from the price).
+  function jumpBlock(s, m) {
+    if (!jumpOpen(s)) return 'closed';
+    if (!(nextWaveSize(s, m) >= 1)) return 'universe';
+    return '';
+  }
+
+  function canJump(s, m) {
+    const mm = m || mods(s);
+    return !jumpBlock(s, mm) && canPay(s.resources, jumpCost(s, mm));
+  }
+
+  // The structure reached with `held` galaxies (the largest whose count is held), and the next one.
+  function structureOf(held) {
+    const list = EE.data.intergalactic.structures;
+    let out = list[0];
+    for (const x of list) if (x.at <= held) out = x;
+    return out;
+  }
+
+  function nextStructure(held) {
+    return EE.data.intergalactic.structures.find((x) => x.at > held) || null;
+  }
+
+  // Where wave `index` (1 for the first jump) of `size` galaxies goes, if the galaxies held after it are
+  // `heldAfter`: the real galaxies of the first waves (named), else the structure it settles in (wave).
+  function waveDestination(index, size, heldAfter) {
+    const IG = EE.data.intergalactic;
+    if (index === 0) return { to: IG.structures[0].name };
+    const named = IG.named[index - 1];
+    if (named && named.galaxies === size) return { to: named.to, named };
+    const st = IG.structures.find((x) => x.wave && x.at >= heldAfter) || IG.structures[IG.structures.length - 1];
+    return { to: st.wave };
+  }
+
+  // A new wave: `galaxies` galaxies with `seeds` colonies each, spread over the kinds of world by room.
+  function seedWave(galaxies, seeds) {
+    let per = 0;
+    for (const t of EE.data.tiers) per += t.perSystem;
+    const colonies = {};
+    for (const t of EE.data.tiers) colonies[t.id] = (galaxies * seeds * t.perSystem) / per;
+    return { galaxies, colonies };
+  }
+
+  // Makes the next jump: pays for it, seeds the new wave and grants its Ark Cores. Returns
+  // { wave, galaxies, cores }, or null.
+  function jump(s, now, m) {
+    const mm = m || mods(s);
+    if (!canJump(s, mm)) return null;
+    const index = s.expansion.waves.length;
+    const size = nextWaveSize(s, mm);
+    const before = galaxiesHeld(s);
+    pay(s, jumpCost(s, mm));
+    s.expansion.waves.push(seedWave(size, mm.seeds));
+    const cores = coresFor(size);
+    s.ark.cores += cores;
+    s.ark.earned += cores;
+    const t = Math.max(s.time.cycle, 1e-9);
+    if (s.stats.firstJumpAt) {
+      const gap = t - s.stats.lastJumpAt;
+      if (!s.stats.fastestJump || gap < s.stats.fastestJump) s.stats.fastestJump = Math.max(gap, 1e-9);
+    } else {
+      s.stats.firstJumpAt = t;
+    }
+    s.stats.lastJumpAt = t;
+    s.flags.intergalactic = true;
+    const F = EE.format;
+    const dest = waveDestination(index, size, before + size);
+    const seeds = F.short(mm.seeds) + (mm.seeds === 1 ? ' colony' : ' colonies');
+    const head = 'Seed Ark Wave ' + index;
+    const msg = dest.named
+      ? head + ' reaches ' + dest.to + ', ' + (size > 1 ? 'up to ' : '') + F.distance(dest.named.ly) + ' away: ' + seeds +
+        ' founded' + (size > 1 ? ' in each galaxy.' : '.')
+      : head + ': ' + F.short(size) + (size === 1 ? ' galaxy ' : ' galaxies ') + dest.to + ', ' + seeds + ' founded in each.';
+    EE.state.log(s, msg + ' +' + cores + (cores === 1 ? ' Ark Core.' : ' Ark Cores.'), now);
+    for (const x of EE.data.intergalactic.structures) {
+      if (x.log && before < x.at && before + size >= x.at) EE.state.log(s, x.log, now);
+    }
+    return { wave: index, galaxies: size, cores };
+  }
+
+  // ----- the Ark tree (data/ark.js) -----
+  function arkItem(id) {
+    return EE.data.ark.find((x) => x.id === id);
+  }
+
+  function arkLevel(s, id) {
+    return (s.ark.levels && s.ark.levels[id]) || 0;
+  }
+
+  // Ark Cores for the next level of an upgrade.
+  function arkCost(s, def) {
+    return Math.round(def.cost * Math.pow(def.costGrowth || 1, arkLevel(s, def.id)));
+  }
+
+  // Why an upgrade cannot be bought right now ('' when it can, apart from the price): 'max' or 'needs'.
+  function arkBlock(s, def) {
+    if (def.max && arkLevel(s, def.id) >= def.max) return 'max';
+    if (def.needs && !s.techs[def.needs]) return 'needs';
+    return '';
+  }
+
+  function canBuyArk(s, id) {
+    const def = arkItem(id);
+    return !!def && !arkBlock(s, def) && s.ark.cores >= arkCost(s, def);
+  }
+
+  function buyArk(s, id, now) {
+    if (!canBuyArk(s, id)) return false;
+    const def = arkItem(id);
+    s.ark.cores -= arkCost(s, def);
+    s.ark.levels[id] = arkLevel(s, id) + 1;
+    EE.state.log(s, 'Ark upgrade: ' + def.name + (def.max === 1 ? '.' : ', level ' + s.ark.levels[id] + '.'), now);
+    return true;
   }
 
   EE.engine = {
@@ -759,12 +1029,37 @@
     regionLine,
     growthRate,
     room,
+    roomPerGalaxy,
     galaxyRoom,
+    milkyWayShare,
+    waveStates,
+    waveGrowth,
+    waveRate,
     expansionTick,
     colonyGrowth,
     frontierTotals,
     frontierFill,
     growthModel,
     etaGrowing,
+    offlineCap,
+    jumpOpen,
+    galaxiesHeld,
+    jumps,
+    nextWaveSize,
+    jumpCost,
+    coresFor,
+    jumpBlock,
+    canJump,
+    jump,
+    structureOf,
+    nextStructure,
+    waveDestination,
+    seedWave,
+    arkItem,
+    arkLevel,
+    arkCost,
+    arkBlock,
+    canBuyArk,
+    buyArk,
   };
 })(globalThis.EE);

@@ -29,10 +29,12 @@ js/config.js        timing, saving and limit constants
 js/data/            content and balance: resources, sol (buildings), research (tech tree, branches, repeatables),
                     tiers (world kinds and stages), stars (the real colony sites within 20 ly), fleet (colony ships
                     and the 100-colony milestone), galaxy (the Milky Way's regions, growth rate and colony output),
-                    infrastructure (materials-funded growth after the 100th colony)
+                    infrastructure (materials-funded growth after the 100th colony), intergalactic (the jumps:
+                    universe size, price, seeds, branching, Ark Cores, cosmic structures), ark (the Ark tree)
 js/format.js        numbers (named / scientific / engineering), time, %, distance
 js/state.js         default state, normalize (validate + repair), migrations, log
-js/engine.js        all game math: production, costs, buying, research, colony ships, the expansion, catch-up
+js/engine.js        all game math: production, costs, buying, research, colony ships, the expansion and its waves,
+                    jumps, the Ark, catch-up
 js/save.js          localStorage, export strings, backups
 js/cloud.js         cloud saves on claude.ai (per-player db document data/users/<id>/save)
 js/ui.js            tabs, views, header, log, toasts
@@ -40,8 +42,9 @@ js/input.js         keyboard shortcuts
 js/main.js          boot, fixed-step loop, autosave, whole-state replacement
 tools/test.js       unit tests (node tools/test.js)
 tools/smoke.js      browser checks in headless Chromium (node tools/smoke.js [--shots DIR])
-tools/sim.js        pacing bot (node tools/sim.js)
-tools/tune.js       prices everything after the 100th colony from the pacing bot (node tools/tune.js [--write])
+tools/sim.js        pacing bot (node tools/sim.js [--jumps N])
+tools/tune.js       prices everything after the 100th colony, the jumps included, from the pacing bot
+                    (node tools/tune.js [--write])
 ```
 
 ## Publishing

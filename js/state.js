@@ -3,7 +3,7 @@
 (function (EE) {
   'use strict';
 
-  const VERSION = 5;
+  const VERSION = 6;
   const BUY_MODES = ['1', '10', 'max'];
 
   function create(now) {
@@ -23,13 +23,18 @@
       // Colony ships (data/fleet.js): colonies founded, ships on order in the yard (the first is being
       // built, `progress` seconds in), ships built and waiting to launch, and the automation switches.
       fleet: { founded: 0, queue: 0, ready: 0, progress: 0, autoLaunch: true, autoBuild: true },
-      // The expansion (data/galaxy.js), from the hundredth colony on: waves of galaxies, each with its
-      // colonies of every kind of world (fractional bucket totals). Empty before then.
+      // The expansion (data/galaxy.js), from the hundredth colony on: waves of galaxies (the Milky Way, then
+      // one per intergalactic jump), each with its colonies of every kind of world (fractional bucket
+      // totals). Empty before then.
       expansion: { waves: [] },
-      flags: { ftl1: false, selfSustaining: false },
+      // The Ark tree (data/ark.js): Ark Cores to spend, all earned this cycle, upgrade levels, and the
+      // automation switches.
+      ark: { cores: 0, earned: 0, levels: {}, autoBuy: true, autoJump: true },
+      flags: { ftl1: false, selfSustaining: false, intergalactic: false },
       stats: {
         mined: 0, minePresses: 0, offlineSeconds: 0, built: 0, ftl1At: 0,
         shipsBuilt: 0, lyFlown: 0, colony100At: 0,
+        firstJumpAt: 0, lastJumpAt: 0, fastestJump: 0,  // cycle seconds; the shortest time between two jumps
       },
       time: { cycle: 0, total: 0 },  // simulated seconds: this Big Bang cycle, all time
       settings: { notation: 'named', autosave: 10, buy: '1' },
@@ -48,6 +53,7 @@
     2: (s) => s,  // 0.3.0: colony ships; the new fields start at their defaults
     3: (s) => s,  // 0.4.0: the expansion; normalize() seeds the Milky Way from the fleet's colonies
     4: (s) => s,  // 0.5.0: repeatable research levels and infrastructure start empty
+    5: (s) => s,  // 0.6.0: intergalactic jumps; the Ark tree starts empty
   };
 
   // The Milky Way as the colony fleet leaves it: one colony per site founded, by kind of world.
@@ -58,17 +64,23 @@
     return { galaxies: 1, colonies };
   }
 
-  // Keeps waves with a whole number of galaxies and a finite, non-negative count for every kind.
+  // Keeps waves with a whole number of galaxies, no more in all than the observable universe holds, and
+  // for every kind a finite count between 0 and the wave's room.
   function cleanWaves(list) {
     const out = [];
+    let left = EE.data.intergalactic.universe;
     for (const w of Array.isArray(list) ? list : []) {
       if (!isObj(w) || !Number.isInteger(w.galaxies) || w.galaxies < 1 || !isObj(w.colonies)) continue;
+      const galaxies = Math.min(w.galaxies, left);
+      if (galaxies < 1) break;
+      left -= galaxies;
       const colonies = {};
       for (const t of EE.data.tiers) {
         const n = w.colonies[t.id];
-        colonies[t.id] = typeof n === 'number' && Number.isFinite(n) && n > 0 ? n : 0;
+        const most = galaxies * EE.data.galaxy.systems * t.perSystem;
+        colonies[t.id] = typeof n === 'number' && Number.isFinite(n) && n > 0 ? Math.min(n, most) : 0;
       }
-      out.push({ galaxies: w.galaxies, colonies });
+      out.push({ galaxies, colonies });
     }
     return out;
   }
@@ -141,6 +153,12 @@
     if (f.founded) out.flags.ftl1 = true;
     out.expansion.waves = out.flags.selfSustaining ? cleanWaves(out.expansion.waves) : [];
     if (out.flags.selfSustaining && !out.expansion.waves.length) out.expansion.waves = [firstWave(f.founded)];
+    out.flags.intergalactic = out.expansion.waves.length > 1;
+    const a = out.ark;
+    a.levels = cleanMap(a.levels, EE.data.ark.map((x) => x.id), (n) => Number.isInteger(n) && n > 0);
+    for (const x of EE.data.ark) if (x.max && a.levels[x.id] > x.max) a.levels[x.id] = x.max;
+    a.cores = Math.max(0, Math.floor(a.cores));
+    a.earned = Math.max(a.cores, Math.floor(a.earned));
     out.log = out.log
       .filter((e) => isObj(e) && typeof e.id === 'number' && typeof e.t === 'number' && typeof e.msg === 'string')
       .slice(-EE.config.LOG_LIMIT)

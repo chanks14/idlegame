@@ -1,5 +1,6 @@
 // Exodus Engine: keyboard shortcuts. M mine · B buy the most of every structure (of every piece of
-// infrastructure on the Expansion tab) · C build a colony ship · L launch · 1-9 tabs · S save.
+// infrastructure on the Expansion tab) · C build a colony ship · L launch · J twice: the next intergalactic
+// jump · 1-9 tabs · S save.
 // Ignored while typing in a field or with a modifier held; holding M down does not repeat.
 (function (EE) {
   'use strict';
@@ -22,6 +23,9 @@
     } else if ((k === 'c' || k === 'l') && EE.engine.fleetOpen(EE.game.state)) {
       e.preventDefault();
       if (!e.repeat) (k === 'c' ? EE.ui.orderShip : EE.ui.launch)();
+    } else if (k === 'j' && EE.engine.jumpOpen(EE.game.state)) {
+      e.preventDefault();
+      if (!e.repeat) EE.ui.jump(true);
     } else if (k === 's') {
       e.preventDefault();
       if (!e.repeat) EE.game.saveNow(true);

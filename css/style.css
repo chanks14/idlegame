@@ -27,13 +27,13 @@ h1{font-size:32px;line-height:1.05;letter-spacing:-.02em;font-weight:500}
 .res-val{font-weight:600;font-variant-numeric:tabular-nums}
 .res-rate{font-size:13px;color:var(--dim);font-variant-numeric:tabular-nums}
 
-.tabs{position:sticky;top:0;z-index:2;display:flex;gap:4px;overflow-x:auto;background:var(--bg);border-bottom:1px solid var(--line);padding:0 var(--edge)}
-.tab{appearance:none;display:flex;align-items:center;gap:8px;min-height:48px;padding:0 14px;background:none;border:0;border-bottom:2px solid transparent;color:var(--dim);font:500 16px/1 var(--font);white-space:nowrap;cursor:pointer}
-.tab:first-child{margin-left:-14px}
+.tabs{position:sticky;top:0;z-index:2;display:flex;flex-wrap:wrap;gap:0 4px;overflow-x:auto;background:var(--bg);border-bottom:1px solid var(--line);padding:0 var(--edge) 0 calc(var(--edge) - 14px)}
+.tab{appearance:none;flex:none;display:flex;align-items:center;gap:8px;min-height:48px;padding:0 14px;background:none;border:0;border-bottom:2px solid transparent;color:var(--dim);font:500 16px/1 var(--font);white-space:nowrap;cursor:pointer}
 .tab:hover{color:var(--ink)}
 .tab[aria-selected=true]{color:var(--ink);border-bottom-color:var(--blue)}
 .dot{width:7px;height:7px;margin-left:-4px;border-radius:50%;background:var(--blue)}
-@media(max-width:520px){.tab{padding:0 10px}.tab:first-child{margin-left:-10px}.tab kbd{display:none}}
+@media(max-width:899px){.tab kbd{display:none}}
+@media(max-width:520px){.tabs{padding-left:calc(var(--edge) - 10px)}.tab{min-height:44px;padding:0 10px}}
 
 .main{flex:1;display:grid;grid-template-columns:minmax(0,1fr);gap:28px;width:100%;max-width:1240px;margin:0 auto;padding:32px var(--gut)}
 @media(min-width:900px){.main{grid-template-columns:minmax(0,1fr) minmax(260px,340px);gap:48px}}
@@ -129,6 +129,7 @@ textarea{resize:vertical;font:13px/1.5 ui-monospace,"SF Mono",Menlo,Consolas,mon
 .named td{vertical-align:top}
 .named td+td{padding-left:16px}
 .note2{display:block;margin-top:2px;font-size:14px;color:var(--dim)}
+.wrap td{white-space:normal}
 .regions thead th{padding-top:0;font-size:14px;white-space:nowrap}
 .regions thead th+th{padding:0 0 12px 16px;text-align:right}
 .regions .tag{font-size:14px;color:var(--dim)}

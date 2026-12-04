@@ -5,7 +5,8 @@
 //
 // branch:  one of EE.data.branches, for the Research tab
 // needs:   technologies that must be researched first
-// needsFlag: a story flag that must be set first (selfSustaining: the hundredth colony)
+// needsFlag: a story flag that must be set first (selfSustaining: the hundredth colony; intergalactic: the
+//          first intergalactic jump)
 // cost:    paid once (tune); for repeatable research, the price of the first level
 // repeat:  { cost, max? } repeatable research: each level costs ×cost the one before, up to max levels
 // effects: unlock     { building }            makes a building or a kind of infrastructure available
@@ -25,6 +26,8 @@
 //          stage      { tier, stage }         a kind of world reaches this terraforming stage (its yield)
 //          growth     { x } | { pct }         colonies spread ×x faster; or +pct per level (levels and
 //                                             infrastructure add up)
+//          supply     { rate }                settled galaxies send the newer waves `rate` colonists a
+//                                             second for every colony they hold (data/intergalactic.js)
 // Any technology that costs energy needs orbital_solar, so energy is visible before it is asked for.
 // Costs after the hundredth colony are set by tools/tune.js from the pacing bot (PROGRESS.md, balance notes):
 // rerun it after changing anything the expansion's pacing depends on.
@@ -277,6 +280,13 @@
       cost: { research: 2.9e20, energy: 8.1e20, materials: 3.4e20 },
       effects: [{ type: 'frontier', ly: 76000 }],
       about: 'Tubes run from every arm of the galaxy to every other. No star in the Milky Way is out of reach.',
+    },
+    {
+      id: 'intergalactic_logistics', name: 'Intergalactic Logistics', branch: 'propulsion', needs: ['ftl9'],
+      needsFlag: 'intergalactic',
+      cost: { research: 5.9e20, energy: 1.6e21 },
+      effects: [{ type: 'supply', rate: 1e-11 }],
+      about: 'Freighters from the settled galaxies carry colonists and seed kits to the newer ones.',
     },
 
     // ----- terraforming: each kind of world through stages II to IV (yields in data/tiers.js) -----

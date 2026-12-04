@@ -6,7 +6,7 @@
 - [x] 3. Colony ships (build 0.3.0)
 - [x] 4. Expansion engine (build 0.4.0)
 - [x] 5. Research tree (build 0.5.0)
-- [ ] 6. Intergalactic jumps
+- [x] 6. Intergalactic jumps (build 0.6.0)
 - [ ] 7. Quality of life (offline summary, achievements, tooltips)
 - [ ] 8. Big Crunch / Big Bang
 - [ ] 9. Balancing pass
@@ -199,23 +199,135 @@
     init script sometimes came up empty after a reload in headless Chromium, so the reload checks failed in some
     runs (milestone 4's too).
 
-## Next: milestone 6 (intergalactic jumps)
-- The jump's research (Intergalactic Logistics, the Intergalactic Seed Ark) goes in the Propulsion branch: the
-  Research tab, its locked list and effect text render from the data. A new effect type needs a line in
-  `effectText()` (ui.js) and in the data test's list of known types.
-- 70% of the Milky Way (the first jump's bar) comes at 7h 43m of active play, a little under the 8–20 h target
-  for the first jump (PLAN §13), so the jump's own price can take up the difference.
-- `tools/tune.js` prices technologies as shares of the drive after the one that opens them. Technologies after
-  FTL IX need their own rule (for example a share of the jump), and the tuner must be rerun after any change the
-  expansion's pacing depends on.
-- `galaxyRoom()`, `colonyTotal()` and the growth modifiers already work per wave; waves carry `galaxies`.
+### Milestone 6: intergalactic jumps (0.6.0)
+- FTL IX (the whole Milky Way in reach) opens the Intergalactic tab. A jump is paid for in research, resets
+  nothing and adds a wave of galaxies (`js/data/intergalactic.js`):
+  - Seed Ark Wave 1 goes to Andromeda (2.5 million ly). After that, every galaxy of the newest wave sends B arks
+    (the branching factor, 3), so the base waves are 1, 3, 9, 27, 81… galaxies. The last wave stops at the
+    observable universe, 2 trillion galaxies.
+  - The first three waves have real destinations (Andromeda; Triangulum, M32 and M110; nine more galaxies of the
+    Local Group, from the Magellanic Clouds to WLM). Later waves are named by the structure they settle in
+    ("Seed Ark Wave 5: 81 galaxies out toward the Virgo Cluster, 100 colonies founded in each. +4 Ark Cores.").
+  - Each galaxy of a new wave gets 100 seed colonies, spread over the kinds of world by room.
+  - Price: 5.9e21 research for every galaxy held, ×1.248 for every jump already made (`tools/tune.js`).
+  - Ark Cores: 1 + floor(log10(galaxies in the wave + 1) × 2), so 1, 2, 3, 3, 4, 5, 6… for the base waves.
+  - Nine real cosmic structures, each logged when the galaxies held reach it: the Milky Way, Andromeda,
+    Andromeda's neighbors (5), the Local Group (80), the Virgo Cluster (1,500), the Local Supercluster (47,000),
+    Laniakea (100,000), the Pisces–Cetus Supercluster Complex (about a million) and the observable universe.
+- Waves grow by themselves: dC/dt = (gC + a)(1 − C/K) per wave, where a is the supply from the older waves.
+  It keeps a closed form (a logistic in C + a/g), so a step of any length is exact, offline included.
+  Production, estimates ("affordable in"), "nearly full in" and the logs all work over every wave.
+  The share logs (1%, 10%, 50%, 99%) still count the Milky Way only.
+- Intergalactic Logistics (Propulsion, opens with the first jump) starts the supply: older waves send the newer
+  ones a colonist a second for every 100 billion colonies they hold.
+- The Ark tree (`js/data/ark.js`), bought with Ark Cores and kept from jump to jump:
+  - Seed Ark Cargo: seed colonies ×10 a level (4 levels)
+  - Ark Workshops: everything produced ×2 a level
+  - Seed Banks: growth +25% a level, on top of the rest
+  - Supply Lines: supply ×10 a level (5 levels, after Intergalactic Logistics)
+  - Wave Planning: jump research ×0.8 a level (5 levels)
+  - Ark Fleet Size: one more ark from each galaxy of the newest wave (branching +1)
+  - Long Watch: the offline cap +4 hours a level (6 levels)
+  - Autonomous Builders: infrastructure builds itself, as Max all does
+  - Standing Ark Orders: each wave launches as soon as its research is paid for
+
+  The two automations have switches on the Ark tab and run in catch-up too. Repeatable research is not
+  automated, since research is what the jumps cost.
+- UI:
+  - Intergalactic tab (between Expansion and Research):
+    - galaxies held, the structure reached and the share of the observable universe
+    - the next wave: where it goes, its galaxies, seed colonies and Ark Cores, the price, when it is affordable,
+      and Jump
+    - the seed-ark numbers: jumps, the newest wave's share settled, branching, seeds, supply, the price per
+      galaxy and its growth
+    - the structures ladder
+    - an introduction before the first jump, and a dot on the tab when a jump is ready (unless Standing Ark
+      Orders will make it)
+  - Ark tab (after Research, from the first jump): Ark Cores, the tree with levels, effects, totals and prices,
+    and the automation switches.
+  - The Expansion tab adds a wave table: each wave's galaxies, destination, colonies, growth and share settled.
+  - The header shows galaxies held and the structure reached. Stats adds galaxies held, the share of the
+    observable universe, jumps, time to the first jump, the fastest jump and Ark Cores earned.
+  - J twice (within 2 s) makes the jump; Research points to the next wave.
+  - With seven tabs, the tab bar wraps onto a second row on a phone, and the tabs' key hints are hidden below
+    900 px. Before this, tabs could shrink into each other on a narrow screen.
+- Save version 6: `ark` (cores, earned, levels, switches), `flags.intergalactic` (from the waves) and the jump
+  stats; the migration from version 5 starts them empty. Loading caps the waves at the observable universe and
+  each wave's colonies at its room, drops unknown Ark ids and caps levels at their maximum.
+- `tools/sim.js --jumps N` plays on through N jumps (or to the observable universe). The bot treats the jump as
+  one more goal, researches Intergalactic Logistics, and spends Ark Cores (automation first, then the cheapest
+  upgrade it can use). It prints each jump and the gaps between them.
+- `tools/tune.js` also prices the jumps:
+  - the first jump's price per galaxy, so the jump comes 2 hours after 70% of the Milky Way
+  - Intergalactic Logistics: 10% of that in research, plus energy in proportion to income
+  - the price growth per jump, bisected until the later half of the gaps matches the earlier half
+- Tests: 39 unit tests and 189 browser checks.
+  - New unit tests: the jump and Ark data; jumps (sizes, prices, Ark Cores, log lines, structures, stats, the
+    universe); wave growth with supply against Runge–Kutta; the Ark's effects, prices, limits and automation;
+    estimates over several waves against play; the share logs per Milky Way; the v5 → v6 migration and repairs;
+    the sim's jump pacing.
+  - New browser checks:
+    - the Intergalactic tab at FTL IX, J twice, the toast and log, and the header
+    - the Ark tab: Buy, Owned, the switches, and Standing Ark Orders jumping by itself
+    - the wave table, Stats, Research and Settings
+    - a reload
+    - at 1280, 720 and 390 px with a six-jump save: no sideways scrolling, and all seven tabs showing without
+      overlap
+
+## Next: milestone 7 (quality of life)
+- The offline summary should count what the automation did while away: jumps (Standing Ark Orders) and
+  infrastructure bought. Catch-up runs the Ark's automation, and Long Watch raises the cap (`offlineCap()`).
+- Achievements (PLAN §10) such as First Jump, Andromeda Arrives and Laniakea can hang on `stats.firstJumpAt`,
+  the waves and `structureOf()`.
+- Tooltips on numbers: `mods()` gathers every multiplier. The Ark's output and growth are separate pools
+  (Seed Banks multiplies all other growth).
+- Number keys move when the Intergalactic (3) and Ark (5) tabs appear; the Settings line lists the keys.
 - After the hundredth colony Sol's structures barely matter (colonies make thousands of times more). Their
   costs or a late Sol multiplier could keep them worth a look.
 
 ## Known issues
-- None known.
+- Later jumps come every 1.5–4 hours, and the observable universe is held after about 66 hours of play. The
+  PLAN's targets are 6–16 hours a jump and 2–4 weeks to the first Big Bang (balancing pass, milestone 9).
+- Once the observable universe is held there is nothing left to do until the Big Crunch (milestone 8).
 
 ## Balance notes
+- Intergalactic jumps, `node tools/sim.js --jumps 99` (build 0.6.0). 70% of the Milky Way at 7h 43m and 99% at
+  8h 08m, as in 0.5.0. Then:
+
+  | Jump | Time | Gap | Galaxies held | Jump | Time | Gap | Galaxies held |
+  |---|---|---|---|---|---|---|---|
+  | 1 | 9h 45m | | 2 | 13 | 38h 40m | 2h 01m | 797,162 |
+  | 2 | 13h 23m | 3h 38m | 5 | 14 | 40h 38m | 1h 58m | 2.39 million |
+  | 3 | 16h 03m | 2h 39m | 14 | 15 | 42h 56m | 2h 18m | 8.77 million |
+  | 4 | 18h 51m | 2h 47m | 41 | 16 | 44h 32m | 1h 35m | 34.3 million |
+  | 5 | 21h 54m | 3h 03m | 122 | 17 | 46h 19m | 1h 46m | 136 million |
+  | 6 | 23h 50m | 1h 55m | 365 | 18 | 48h 20m | 2h 01m | 545 million |
+  | 7 | 25h 58m | 2h 07m | 1,094 | 19 | 50h 19m | 1h 58m | 2.18 billion |
+  | 8 | 28h 12m | 2h 14m | 3,281 | 20 | 52h 38m | 2h 19m | 10.3 billion |
+  | 9 | 30h 40m | 2h 27m | 9,842 | 21 | 55h 24m | 2h 45m | 51.2 billion |
+  | 10 | 33h 04m | 2h 23m | 29,525 | 22 | 58h 39m | 3h 14m | 255 billion |
+  | 11 | 34h 44m | 1h 40m | 88,574 | 23 | 62h 27m | 3h 48m | 1.28 trillion |
+  | 12 | 36h 38m | 1h 53m | 265,721 | 24 | 66h 09m | 3h 42m | 2 trillion |
+
+  - The first jump comes 2h 02m after 70% of the Milky Way, inside the PLAN's 8–20 h. Checking in every
+    5 minutes: 70% at 8h 35m, the first jump at 10h 40m, the observable universe at 67h 24m (the jumps are
+    automatic by then).
+  - The bot buys Seed Ark Cargo 4, Ark Workshops 4, Seed Banks 5, Supply Lines 5, Wave Planning 5, Ark Fleet
+    Size 2 and both automations: 291 Ark Cores earned, 24 unspent. Branching ends at 5, so 24 jumps instead of
+    the 27 of B = 3. At the end, growth is ×10, research and the Ark multiply output about 2,800 / 4,700 / 6,100
+    times (materials, energy, research), and Wave Planning makes the jump price per galaxy ×0.33.
+  - Prices from `node tools/tune.js --write` (about 4 minutes): 5.9e21 research per galaxy held, ×1.248 per
+    jump (the later half of the gaps ×1.01 the earlier half); Intergalactic Logistics 5.9e20 research and
+    1.6e21 energy.
+- Tuning notes:
+  - With the price in proportion to the galaxies held alone, the gaps collapsed from 2h 19m to about 10
+    minutes, and the observable universe came at 23 h: the Ark's seeds, supply and branching fill each wave
+    faster, so income outgrows the price. Hence the price growth per jump.
+  - The PLAN's first formula (an hour of base output at 70% of every galaxy held, no multipliers) prices the
+    first jump at 1.8e18 research, about 3 seconds of income at 70%.
+  - Longer gaps (the PLAN's 6–16 h) need a higher price per galaxy with the same growth per jump, which also
+    moves the first jump later. Left for the balancing pass, once the Big Bang (milestone 8) sets what a cycle
+    should take.
 - Research tree, `node tools/sim.js` (build 0.5.0). 70% of the Milky Way at:
   - **7h 43m**: active (4 presses/s until Autonomous Mining, decides every second)
   - 7h 48m: casual (2 presses/s, decides every 30 s)

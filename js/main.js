@@ -14,7 +14,7 @@
 
   function welcomeBack(s, res) {
     if (res.seconds < C.OFFLINE_NOTICE_SECONDS) return;
-    const capped = res.capped ? ' (the offline limit is ' + EE.format.time(C.OFFLINE_CAP_SECONDS) + ')' : '';
+    const capped = res.capped ? ' (the offline limit is ' + EE.format.time(EE.engine.offlineCap(s)) + ')' : '';
     EE.state.log(s, 'Welcome back. ' + EE.format.time(res.seconds) + ' of progress simulated' + capped + '.');
   }
 
@@ -35,7 +35,7 @@
     const gap = (now - s.lastTick) / 1000;
     if (gap > C.TICK_SECONDS * C.MAX_FRAME_STEPS) {
       acc = 0;
-      EE.engine.catchUp(s, now, C.OFFLINE_CAP_SECONDS);
+      EE.engine.catchUp(s, now, EE.engine.offlineCap(s));
     } else if (gap > 0) {
       s.lastTick = now;
       acc += gap;
@@ -72,7 +72,7 @@
     saveLocal(now);
     EE.save.backupLocal();
     if (why === 'cloud') {
-      const res = EE.engine.catchUp(next, now, C.OFFLINE_CAP_SECONDS);
+      const res = EE.engine.catchUp(next, now, EE.engine.offlineCap(next));
       const since = res.seconds >= C.OFFLINE_NOTICE_SECONDS ? ' and simulated ' + EE.format.time(res.seconds) + ' since it was made' : '';
       EE.state.log(next, 'Loaded your newer cloud save' + since + '.');
     } else {
@@ -116,7 +116,7 @@
     if (note) EE.state.log(s, note);
     game.state = s;
     game.bootStamp = source === 'new' ? 0 : s.lastTick;  // a brand-new game always yields to a cloud save
-    const res = EE.engine.catchUp(s, now, C.OFFLINE_CAP_SECONDS);
+    const res = EE.engine.catchUp(s, now, EE.engine.offlineCap(s));
     if (source === 'local') welcomeBack(s, res);
 
     EE.ui.init();

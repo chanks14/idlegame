@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 
 const JS = path.join(__dirname, '..', 'js');
-for (const f of ['namespace', 'config', 'data/resources', 'data/sol', 'data/tiers', 'data/research', 'data/stars', 'data/fleet', 'data/galaxy', 'data/infrastructure',
+for (const f of ['namespace', 'config', 'data/resources', 'data/sol', 'data/tiers', 'data/research', 'data/stars', 'data/fleet', 'data/galaxy', 'data/infrastructure', 'data/intergalactic', 'data/ark',
   'format', 'state', 'engine', 'save']) {
   require(path.join(JS, f + '.js'));
 }
@@ -183,7 +183,7 @@ test('data: every reference points at something that exists', () => {
     for (const r of Object.keys(t.cost)) assert.ok(resources.has(r), t.id + ': ' + r);
     for (const e of t.effects) {
       const known = ['unlock', 'mult', 'mine', 'minePct', 'autoMine', 'flag', 'colony', 'hull', 'build', 'launch', 'queue', 'autoLaunch',
-        'autoBuild', 'frontier', 'range', 'stage', 'growth'];
+        'autoBuild', 'frontier', 'range', 'stage', 'growth', 'supply'];
       assert.ok(known.includes(e.type), t.id + ': ' + e.type);
       if (e.building) assert.ok(buildings.has(e.building) || (e.type === 'unlock' && infra.has(e.building)), t.id + ' names ' + e.building);
       if (e.resource) assert.ok(resources.has(e.resource), t.id + ' names ' + e.resource);
@@ -295,6 +295,46 @@ test('data: every reference points at something that exists', () => {
   });
   assert.equal(new Set(R.map((x) => x.name)).size, R.length, 'region names are unique');
   G.shares.forEach((x, i) => assert.ok(x.at > (i ? G.shares[i - 1].at : 0) && x.at < 1 && x.log, 'share ' + x.at));
+
+  // Intergalactic jumps: opened by the last drive, priced in resources, waves that branch.
+  const IG = EE.data.intergalactic;
+  assert.equal(IG.universe, 2e12, 'two trillion galaxies (Conselice et al. 2016)');
+  assert.equal(reach(techs.get(IG.needs)), R[R.length - 1].ly, 'the jumps open with the drive that reaches the far rim');
+  assert.ok(Object.keys(IG.cost).length && Object.keys(IG.cost).every((r) => resources.has(r) && IG.cost[r] > 0), 'jump price');
+  assert.ok(IG.costGrowth >= 1 && IG.seeds >= 1 && Number.isInteger(IG.branching) && IG.branching >= 2, 'jump numbers');
+  assert.ok(IG.cores.base >= 1 && IG.cores.perDecade > 0, 'Ark Cores per jump');
+  IG.named.forEach((x, i) => {
+    assert.equal(x.galaxies, i ? Math.pow(IG.branching, i) : 1, 'named wave ' + (i + 1) + ' has the galaxies of the base branching');
+    assert.ok(x.to && x.about && x.ly >= 2.5e6 && x.ly <= 1e7, 'named wave ' + (i + 1) + ' is in the Local Group');
+  });
+  const S = IG.structures;
+  assert.deepEqual([S[0].at, S[0].name, S[S.length - 1].at], [1, 'the Milky Way', IG.universe]);
+  S.forEach((x, i) => {
+    assert.ok(x.name && x.short && x.about, x.name + ' has its texts');
+    if (i) assert.ok(x.at > S[i - 1].at && x.log, x.name + ' comes later and is logged');
+  });
+  assert.equal(new Set(S.map((x) => x.name)).size, S.length, 'structure names are unique');
+  assert.ok(S.some((x) => x.wave && x.at > Math.pow(IG.branching, IG.named.length)), 'waves past the named ones have somewhere to go');
+
+  // The Ark tree: known effects, prices in whole Ark Cores, the technologies it needs.
+  const ark = new Map(EE.data.ark.map((x) => [x.id, x]));
+  assert.equal(ark.size, EE.data.ark.length, 'Ark upgrade ids are unique');
+  for (const x of ark.values()) {
+    assert.ok(x.name && x.about, x.id + ' has its texts');
+    assert.ok(Number.isInteger(x.cost) && x.cost >= 1 && (x.costGrowth === undefined || x.costGrowth > 1), x.id + ' price');
+    assert.ok(x.max === undefined || (Number.isInteger(x.max) && x.max >= 1), x.id + ' max');
+    assert.ok(!x.needs || techs.has(x.needs), x.id + ' needs ' + x.needs);
+    assert.ok(x.max === 1 || x.costGrowth > 1, x.id + ' costs more each level');
+    for (const e of x.effects) {
+      const ok = {
+        branching: () => Number.isInteger(e.add) && e.add > 0, seeds: () => e.x > 1, supply: () => e.x > 1, output: () => e.x > 1,
+        growth: () => e.pct > 0, jumpCost: () => e.x > 0 && e.x < 1, offline: () => e.hours > 0, autoBuy: () => x.max === 1, autoJump: () => x.max === 1,
+      }[e.type];
+      assert.ok(ok && ok(), x.id + ': ' + e.type);
+      // Supply multiplies what research starts.
+      if (e.type === 'supply') assert.ok(techs.get(x.needs).effects.some((f) => f.type === 'supply'), x.id + ' needs the supply research');
+    }
+  }
 });
 
 test('engine: costs grow per purchase, and Max buys exactly what is affordable', () => {
@@ -794,6 +834,274 @@ test('engine: affordability counts on the colonies still to come', () => {
   assert.equal(E.etaGrowing(f, { research: 100 }, rf), E.eta(f.resources, { research: 100 }, rf.prod));
 });
 
+// The whole Milky Way in reach: every technology but the ones the first jump opens, `share` of it settled.
+function atFtl9(share = 0.7) {
+  const s = atHundred();
+  for (const t of EE.data.research) if (!t.repeat && t.needsFlag !== 'intergalactic') s.techs[t.id] = true;
+  const room = EE.engine.room(s);
+  for (const id of Object.keys(room)) s.expansion.waves[0].colonies[id] = room[id] * share;
+  return s;
+}
+
+const newLines = (s, seq) => s.log.slice(-(s.logSeq - seq)).map((e) => e.msg);
+
+test('engine: intergalactic jumps add waves of galaxies at a rising price', () => {
+  const E = EE.engine;
+  const IG = EE.data.intergalactic;
+  const early = atHundred();
+  for (const r of EE.data.resourceIds) early.resources[r] = 1e300;
+  assert.equal(E.jumpOpen(early), false);
+  assert.equal(E.jumpBlock(early), 'closed');
+  assert.equal(E.jump(early, 0), null);
+
+  const s = atFtl9();
+  assert.deepEqual([E.jumpOpen(s), E.jumpBlock(s), E.jumps(s), E.galaxiesHeld(s), E.nextWaveSize(s)], [true, '', 0, 1, 1]);
+  assert.deepEqual(E.jumpCost(s), IG.cost);
+  s.resources.research = IG.cost.research * 0.999;
+  assert.equal(E.canJump(s), false);
+  assert.equal(E.jump(s, 0), null);
+  s.resources.research = IG.cost.research * 1.5;
+  s.time.cycle = 30000;
+  let seq = s.logSeq;
+  assert.deepEqual(E.jump(s, 0), { wave: 1, galaxies: 1, cores: 1 });
+  assert.ok(Math.abs(s.resources.research / (IG.cost.research * 0.5) - 1) < 1e-12, 'the jump is paid for');
+  assert.deepEqual(newLines(s, seq), ['Seed Ark Wave 1 reaches Andromeda, 2.5 Mly away: 100 colonies founded. +1 Ark Core.',
+    'Two galaxies: the Milky Way and Andromeda.']);
+  const andromeda = s.expansion.waves[1];
+  const per = EE.data.tiers.reduce((n, t) => n + t.perSystem, 0);
+  assert.equal(andromeda.galaxies, 1);
+  for (const t of EE.data.tiers) assert.ok(Math.abs(andromeda.colonies[t.id] - (IG.seeds * t.perSystem) / per) < 1e-9, 'seeded by room: ' + t.id);
+  assert.deepEqual([s.ark.cores, s.ark.earned, s.flags.intergalactic], [1, 1, true]);
+  assert.deepEqual([s.stats.firstJumpAt, s.stats.lastJumpAt, s.stats.fastestJump], [30000, 30000, 0]);
+
+  // Every galaxy of the newest wave sends `branching` arks; the price is per galaxy held, ×costGrowth a jump.
+  s.resources.research = 1e300;
+  const want = [
+    [7200, 3, 2, 'Seed Ark Wave 2 reaches Triangulum, M32 and M110, up to 2.7 Mly away: 100 colonies founded in each galaxy. +2 Ark Cores.',
+      'Five galaxies: the big three of the Local Group and two of Andromeda’s satellites.'],
+    [3600, 9, 3, 'Seed Ark Wave 3 reaches nine more galaxies of the Local Group, up to 3 Mly away: 100 colonies founded in each galaxy. +3 Ark Cores.'],
+    [5000, 27, 3, 'Seed Ark Wave 4: 27 galaxies across the Local Group, 100 colonies founded in each. +3 Ark Cores.'],
+    [9000, 81, 4, 'Seed Ark Wave 5: 81 galaxies out toward the Virgo Cluster, 100 colonies founded in each. +4 Ark Cores.',
+      'The Local Group is ours: more than 80 galaxies, 10 million light-years across.'],
+  ];
+  for (const [gap, galaxies, cores, ...lines] of want) {
+    const price = IG.cost.research * E.galaxiesHeld(s) * Math.pow(IG.costGrowth, E.jumps(s));
+    assert.ok(Math.abs(E.jumpCost(s).research / price - 1) < 1e-12, 'price of wave ' + s.expansion.waves.length);
+    assert.equal(E.nextWaveSize(s), galaxies);
+    s.time.cycle += gap;
+    seq = s.logSeq;
+    const wave = s.expansion.waves.length;
+    assert.deepEqual(E.jump(s, 0), { wave, galaxies, cores });
+    assert.deepEqual(newLines(s, seq), lines);
+  }
+  assert.deepEqual([E.jumps(s), E.galaxiesHeld(s), s.ark.cores, s.stats.fastestJump, s.stats.lastJumpAt], [5, 122, 13, 3600, 30000 + 24800]);
+  assert.equal(E.structureOf(122).name, 'the Local Group');
+  assert.equal(E.nextStructure(122).name, 'the Virgo Cluster');
+  assert.equal(E.waveDestination(0, 1, 1).to, 'the Milky Way');
+
+  // The last wave stops at the observable universe.
+  const u = atFtl9();
+  u.resources.research = 1e300;
+  const empty = {};
+  for (const t of EE.data.tiers) empty[t.id] = 0;
+  u.expansion.waves.push({ galaxies: IG.universe - 10, colonies: empty });
+  assert.equal(E.nextWaveSize(u), 9, 'only the galaxies left');
+  seq = u.logSeq;
+  assert.equal(E.jump(u, 0).galaxies, 9);
+  assert.equal(newLines(u, seq).pop(), 'Every galaxy in the observable universe holds a colony.');
+  assert.deepEqual([E.galaxiesHeld(u), E.nextWaveSize(u), E.jumpBlock(u), E.canJump(u), E.jump(u, 0)], [IG.universe, 0, 'universe', false, null]);
+});
+
+test('engine: wave growth with supply matches small steps, and supply feeds the newer waves', () => {
+  const E = EE.engine;
+  // dC/dt = (gC + a)(1 − C/K) by fourth-order Runge–Kutta, with the area above the start by trapezoids.
+  const steps = (n, free, g, a, t, k) => {
+    const K = n + free;
+    const f = (c) => (g * c + a) * (1 - c / K);
+    const h = t / k;
+    let c = n;
+    let area = 0;
+    for (let i = 0; i < k; i++) {
+      const k1 = f(c);
+      const k2 = f(c + (h * k1) / 2);
+      const k3 = f(c + (h * k2) / 2);
+      const k4 = f(c + h * k3);
+      const next = c + (h * (k1 + 2 * k2 + 2 * k3 + k4)) / 6;
+      area += h * ((c + next) / 2 - n);
+      c = next;
+    }
+    return { gain: c - n, area };
+  };
+  const cases = [[100, 1e6, 0.001, 0, 3600], [100, 1e6, 0.001, 50, 3600], [0, 1e9, 0.002, 1e3, 7200], [1e8, 1e6, 0.001, 1e4, 600], [5, 1e12, 0.01, 1e6, 1800]];
+  for (const [n, free, g, a, t] of cases) {
+    const want = steps(n, free, g, a, t, 40000);
+    const got = E.waveGrowth(n, free, g, a, t);
+    const what = [n, free, g, a, t].join(', ');
+    assert.ok(Math.abs(got.gain - want.gain) <= 1e-7 * Math.max(want.gain, 1), what + ': gain ' + got.gain + ' vs ' + want.gain);
+    assert.ok(Math.abs(got.area - want.area) <= 1e-5 * Math.max(want.area, 1), what + ': area ' + got.area + ' vs ' + want.area);
+    assert.ok(got.gain <= free, what + ': never past the room');
+  }
+  assert.deepEqual(E.waveGrowth(100, 0, 0.001, 5, 60), { gain: 0, area: 0 }, 'a full wave');
+  assert.deepEqual(E.waveGrowth(0, 1e6, 0.001, 0, 60), { gain: 0, area: 0 }, 'no colonies and no supply');
+  const long = E.waveGrowth(100, 1e6, 0.001, 0, 1e7);
+  assert.equal(long.gain, 1e6);
+  assert.ok(Math.abs(long.area / (1e6 * 1e7 - (1e6 + 100) / 0.001 * Math.log((1e6 + 100) / 100)) - 1) < 1e-12, 'long since full');
+
+  // Supply: m.supply colonists a second for every colony of the older waves.
+  const s = atFtl9(1);
+  for (const r of EE.data.resourceIds) s.resources[r] = 1e30;
+  E.jump(s, 0);
+  assert.equal(E.mods(s).supply, 0);
+  assert.equal(E.tech('intergalactic_logistics').needsFlag, 'intergalactic');
+  assert.ok(E.research(s, 'intergalactic_logistics', 0));
+  s.ark.levels.supply_lines = 2;
+  const m = E.mods(s);
+  assert.ok(Math.abs(m.supply / (E.tech('intergalactic_logistics').effects[0].rate * 100) - 1) < 1e-12, 'Supply Lines: ×10 a level');
+  E.jump(s, 0);
+  const [home, first, second] = E.waveStates(s, m);
+  assert.equal(home.a, 0);
+  assert.ok(Math.abs(first.a / (m.supply * home.n) - 1) < 1e-12);
+  assert.ok(Math.abs(second.a / (m.supply * (home.n + first.n)) - 1) < 1e-12);
+  const g = E.growthRate(s, m);
+  assert.ok(Math.abs(E.colonyGrowth(s, m) / (E.waveRate(first, g) + E.waveRate(second, g)) - 1) < 1e-12, 'a full Milky Way adds nothing');
+  assert.ok(E.waveRate(second, g) > g * second.n, 'supply speeds the newest wave');
+  const grows = (ws) => E.waveGrowth(ws.n, ws.free, g, ws.a, 60).gain;
+  const before = s.expansion.waves.map((w) => Object.values(w.colonies).reduce((x, y) => x + y, 0));
+  E.tick(s, 60);
+  const after = s.expansion.waves.map((w) => Object.values(w.colonies).reduce((x, y) => x + y, 0));
+  assert.equal(after[0], before[0]);
+  assert.ok(Math.abs((after[1] - before[1]) / grows(first) - 1) < 1e-9 && Math.abs((after[2] - before[2]) / grows(second) - 1) < 1e-9,
+    'the tick grows each wave in closed form');
+});
+
+test('engine: Ark upgrades cost Ark Cores, have limits and change the jumps', () => {
+  const E = EE.engine;
+  const IG = EE.data.intergalactic;
+  const s = atFtl9();
+  for (const r of EE.data.resourceIds) s.resources[r] = 1e30;
+  const base = E.mods(s);
+  assert.deepEqual([base.branching, base.seeds, base.jumpCost, base.offline, base.autoBuy, base.autoJump], [IG.branching, IG.seeds, 1, 0, false, false]);
+  assert.equal(E.offlineCap(s), EE.config.OFFLINE_CAP_SECONDS);
+  assert.equal(E.canBuyArk(s, 'cargo'), false, 'no Ark Cores yet');
+  assert.equal(E.buyArk(s, 'ghost', 0), false);
+  s.ark.cores = 100;
+  const cargo = E.arkItem('cargo');
+  for (let i = 0; i < 4; i++) assert.equal(E.buyArk(s, 'cargo', 0), true);
+  assert.deepEqual([s.ark.cores, E.arkLevel(s, 'cargo'), E.arkBlock(s, cargo), E.canBuyArk(s, 'cargo')], [100 - 15, 4, 'max', false]);
+  assert.equal(s.log[s.log.length - 1].msg, 'Ark upgrade: Seed Ark Cargo, level 4.');
+  assert.equal(E.mods(s).seeds, IG.seeds * 1e4);
+  const workshops = E.arkItem('workshops');
+  assert.deepEqual([0, 1, 2, 3].map((n) => { s.ark.levels.workshops = n; return E.arkCost(s, workshops); }), [1, 3, 6, 16], 'rounded, ×2.5 a level');
+  s.ark.levels.workshops = 0;
+  const research = E.production(s).research;
+  assert.ok(E.buyArk(s, 'workshops', 0));
+  assert.ok(Math.abs(E.production(s).research / research - 2) < 1e-9, 'Ark Workshops: everything ×2');
+  const g = E.growthRate(s);
+  s.ark.levels.seed_banks = 2;
+  assert.ok(Math.abs(E.growthRate(s) / g - 1.5) < 1e-12, 'Seed Banks: +25% a level, on top of the rest');
+  s.ark.levels.wave_planning = 2;
+  assert.ok(Math.abs(E.jumpCost(s).research / (IG.cost.research * 0.64) - 1) < 1e-12, 'Wave Planning: ×0.8 a level');
+  s.ark.levels.long_watch = 3;
+  assert.equal(E.offlineCap(s), EE.config.OFFLINE_CAP_SECONDS + 12 * 3600);
+  const lines = E.arkItem('supply_lines');
+  assert.equal(E.arkBlock(s, lines), 'needs');
+  s.techs.intergalactic_logistics = true;
+  assert.equal(E.arkBlock(s, lines), '');
+  assert.equal(E.buyArk(s, 'builders', 0), true);
+  assert.equal(s.log[s.log.length - 1].msg, 'Ark upgrade: Autonomous Builders.');
+  s.ark.levels.fleet_size = 1;
+  E.jump(s, 0);
+  assert.equal(E.nextWaveSize(s), IG.branching + 1, 'Ark Fleet Size: one more ark from each galaxy');
+  assert.equal(s.expansion.waves[1].galaxies, 1, 'the first jump is always Andromeda alone');
+
+  // The automation runs in the tick, each part behind its switch.
+  const t = atFtl9();
+  for (const r of EE.data.resourceIds) t.resources[r] = 1e30;
+  const drones = t.buildings.drones;
+  t.ark.levels = { builders: 1, standing_arks: 1 };
+  t.ark.autoBuy = false;
+  t.ark.autoJump = false;
+  E.tick(t, 0.05);
+  assert.deepEqual([t.buildings.shipyards || 0, E.jumps(t)], [0, 0], 'both switched off');
+  t.ark.autoBuy = true;
+  E.tick(t, 0.05);
+  assert.ok(['shipyards', 'foundries', 'fabricators'].every((id) => t.buildings[id] > 0), 'infrastructure builds itself');
+  assert.equal(t.buildings.drones, drones, 'and only infrastructure');
+  assert.equal(E.jumps(t), 0);
+  t.ark.autoJump = true;
+  E.tick(t, 0.05);
+  assert.equal(E.jumps(t), 1, 'the next wave launches once it is paid for');
+});
+
+test('engine: estimates over several waves, with supply, match play', () => {
+  const E = EE.engine;
+  const s = atFtl9(1);
+  for (const r of EE.data.resourceIds) s.resources[r] = 1e30;
+  E.jump(s, 0);
+  E.jump(s, 0);
+  E.research(s, 'intergalactic_logistics', 0);
+  s.ark.levels.supply_lines = 1;
+  for (const r of EE.data.resourceIds) s.resources[r] = 0;
+  const r = E.rates(s);
+  const model = E.growthModel(s, r);
+  assert.ok(model && model.waves.length === 2 && model.waves.every((w) => w.a > 0), 'Andromeda and the next wave grow, with supply');
+  const cost = { research: r.prod.research * 3 * 3600 };
+  const t = E.etaGrowing(s, cost, r, model);
+  assert.ok(t > 0 && t < 3 * 3600, 'sooner than at today\'s income: ' + t);
+  const fill = E.frontierFill(s, r.mods, 0.99).seconds;
+  let waited = 0;
+  let paid = 0;
+  let filled = 0;
+  while (!paid || !filled) {
+    E.tick(s, 0.5);
+    waited += 0.5;
+    if (!paid && E.canPay(s.resources, cost)) paid = waited;
+    const { n, reach } = E.frontierTotals(s);
+    if (!filled && n >= 0.99 * reach) filled = waited;
+    assert.ok(waited < 1e5, 'the frontier fills');
+  }
+  assert.ok(Math.abs(paid - t) <= 1, 'affordable: predicted ' + t + ' s, took ' + paid + ' s');
+  assert.ok(Math.abs(filled - fill) <= 1, 'frontier 99% full: predicted ' + fill + ' s, took ' + filled + ' s');
+});
+
+test('engine: after a jump, the share logs still count the Milky Way only', () => {
+  const E = EE.engine;
+  const s = atFtl9(0.005);
+  const room = E.room(s);
+  const half = {};
+  for (const id of Object.keys(room)) half[id] = room[id] * 0.5;
+  s.expansion.waves.push({ galaxies: 1, colonies: half });
+  const seq = s.logSeq;
+  E.advance(s, 1, 1);
+  assert.deepEqual(newLines(s, seq).filter((x) => x === EE.data.galaxy.shares[0].log), [], 'half of Andromeda is not a share of the Milky Way');
+  E.advance(s, 900, 30);
+  assert.ok(E.milkyWayShare(s) > EE.data.galaxy.shares[0].at);
+  assert.equal(newLines(s, seq).filter((x) => x === EE.data.galaxy.shares[0].log).length, 1, 'one percent of the Milky Way, once');
+});
+
+test('state: version 5 saves upgrade, and jumps and the Ark are repaired', () => {
+  const v5 = atHundred();
+  v5.version = 5;
+  delete v5.ark;
+  delete v5.flags.intergalactic;
+  for (const k of ['firstJumpAt', 'lastJumpAt', 'fastestJump']) delete v5.stats[k];
+  const s = EE.state.normalize(JSON.parse(JSON.stringify(v5)), 0);
+  assert.equal(s.version, EE.state.VERSION);
+  assert.deepEqual(s.ark, EE.state.create(0).ark);
+  assert.deepEqual([s.flags.intergalactic, s.stats.firstJumpAt, s.stats.fastestJump], [false, 0, 0]);
+  assert.equal(EE.engine.colonyTotal(s), EE.data.fleet.goal);
+
+  const IG = EE.data.intergalactic;
+  const bad = atHundred();
+  bad.expansion.waves.push({ galaxies: 3, colonies: { habitat: 1e300 } }, { galaxies: IG.universe, colonies: {} }, { galaxies: 5, colonies: {} });
+  bad.ark = { cores: 7.8, earned: 3, levels: { cargo: 9, workshops: 2, builders: 3, ghost: 1, seed_banks: 1.5, fleet_size: -1 }, autoBuy: 'yes', autoJump: false };
+  const t = EE.state.normalize(JSON.parse(JSON.stringify(bad)), 0);
+  assert.deepEqual(t.expansion.waves.map((w) => w.galaxies), [1, 3, IG.universe - 4], 'no more galaxies than the observable universe');
+  assert.equal(t.expansion.waves[1].colonies.habitat, 3 * EE.data.galaxy.systems * EE.engine.tierOf('habitat').perSystem, 'no more colonies than room');
+  assert.equal(t.flags.intergalactic, true);
+  assert.deepEqual(t.ark, { cores: 7, earned: 7, levels: { cargo: 4, workshops: 2, builders: 1 }, autoBuy: true, autoJump: false });
+});
+
 test('state: version 4 saves upgrade, and research levels are repaired', () => {
   const v4 = atHundred();
   v4.version = 4;
@@ -926,12 +1234,32 @@ test('sim: the colonies settle most of the Milky Way in about 6 to 10 hours', ()
     last = when;
   }
   // By then every technology is researched, and growth research and infrastructure have doubled g.
-  for (const t of EE.data.research) if (!t.repeat) assert.equal(active.state.techs[t.id], true, t.id + ' researched');
+  for (const t of EE.data.research) if (!t.repeat && !t.needsFlag) assert.equal(active.state.techs[t.id], true, t.id + ' researched');
   assert.equal(E.levelOf(active.state, 'drive_efficiency'), E.tech('drive_efficiency').repeat.max);
   assert.ok(E.growthRate(active.state) > 2 * EE.data.galaxy.growth, 'growth ×' + E.mods(active.state).growth);
   assert.equal(E.frontier(active.state), EE.data.galaxy.regions[EE.data.galaxy.regions.length - 1].ly);
   const idle = sim.run({ cps: 0, every: 300, hours: 24 });
   assert.ok(idle.shareAt[0.7] > at && idle.shareAt[0.7] <= 12 * 3600, 'idle 70%: ' + idle.shareAt[0.7] + ' s');
+});
+
+test('sim: the first jump comes 8 to 20 hours in, the later ones at a steady pace', () => {
+  const sim = require('./sim.js');
+  const E = EE.engine;
+  const r = sim.run({ cps: 4, every: 1, hours: 200, jumps: 99 });
+  const at = r.jumpAt;
+  assert.ok(at[1] > r.shareAt[0.7] && at[1] >= 8 * 3600 && at[1] <= 20 * 3600, 'first jump: ' + at[1] + ' s');
+  const gaps = at.slice(2).map((x, i) => x - at[i + 1]);
+  assert.ok(gaps.length >= 20 && gaps.every((x) => x >= 30 * 60 && x <= 8 * 3600), 'every gap from 30 minutes to 8 hours: ' + gaps.map((x) => Math.round(x / 60)).join());
+  const mean = (xs) => xs.reduce((a, b) => a + b, 0) / xs.length;
+  const half = Math.floor(gaps.length / 2);
+  const ratio = mean(gaps.slice(half)) / mean(gaps.slice(0, half));
+  assert.ok(ratio > 0.7 && ratio < 1.4, 'the later gaps ×' + ratio.toFixed(2) + ' the earlier ones (tools/tune.js)');
+  assert.equal(E.galaxiesHeld(r.state), EE.data.intergalactic.universe, 'the observable universe is reached');
+  assert.equal(E.jumpBlock(r.state), 'universe');
+  assert.equal(r.state.techs.intergalactic_logistics, true);
+  for (const id of ['builders', 'standing_arks']) assert.equal(E.arkLevel(r.state, id), 1, 'the bot buys ' + id);
+  const earned = r.state.expansion.waves.slice(1).reduce((n, w) => n + E.coresFor(w.galaxies), 0);
+  assert.equal(r.state.ark.earned, earned, 'each wave brought its Ark Cores');
 });
 
 test('save: export strings round trip, including non-ASCII text', () => {

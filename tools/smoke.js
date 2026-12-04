@@ -1,5 +1,5 @@
 // Browser smoke test: loads index.html in headless Chromium and plays through the milestone features
-// (saving, offline time, cloud and hot reload, the Sol phase, colony ships, the expansion).
+// (saving, offline time, cloud and hot reload, the Sol phase, colony ships, the expansion, the jumps).
 // Run: node tools/smoke.js [--shots <dir>]
 'use strict';
 const path = require('node:path');
@@ -7,7 +7,7 @@ const { chromium } = require('playwright');
 
 const ROOT = path.join(__dirname, '..');
 const URL = 'file://' + path.join(ROOT, 'index.html');
-for (const f of ['namespace', 'config', 'data/resources', 'data/sol', 'data/tiers', 'data/research', 'data/stars', 'data/fleet', 'data/galaxy', 'data/infrastructure',
+for (const f of ['namespace', 'config', 'data/resources', 'data/sol', 'data/tiers', 'data/research', 'data/stars', 'data/fleet', 'data/galaxy', 'data/infrastructure', 'data/intergalactic', 'data/ark',
   'format', 'state', 'engine', 'save']) {
   require(path.join(ROOT, 'js', f + '.js'));
 }
@@ -379,9 +379,95 @@ const seedLocal = (json) => { localStorage.setItem('exodus-engine.save', json); 
       EE.ui.show('expansion');
     });
     await page.waitForSelector('#galaxy-reach');
-    check(/Intergalactic travel comes in a later build/.test(await text('#galaxy-reach')), 'the last drive puts the whole galaxy in reach');
+    check(/Seed arks can now cross to Andromeda: the first intergalactic jump is on the Intergalactic tab\./.test(await text('#galaxy-reach')),
+      'the last drive puts the whole galaxy in reach, and points to the jumps');
     check(!(await page.isVisible('#frontier-full')), 'with no drive left, no full-frontier note');
     check(errors.length === 0, 'no page errors in the expansion' + (errors.length ? ': ' + errors.join(' | ') : ''));
+    await ctx.close();
+  }
+
+  // 1f. Intergalactic jumps: the Intergalactic tab from FTL IX, the J key, the Ark tab and its automation.
+  {
+    const base = EE.state.create(Date.now());
+    for (const t of EE.data.research) if (!t.repeat && t.needsFlag !== 'intergalactic') base.techs[t.id] = true;
+    Object.assign(base.unlocks, { energy: true, research: true });
+    base.buildings.institute = 3;
+    base.fleet.founded = EE.data.fleet.goal;
+    Object.assign(base.stats, { ftl1At: 1300, colony100At: 3600 });
+    base.time.cycle = 30000;
+    base.ui.tab = 'expansion';
+    const s = EE.state.normalize(JSON.parse(JSON.stringify(base)), Date.now());
+    const room = EE.engine.room(s);
+    for (const id of Object.keys(room)) s.expansion.waves[0].colonies[id] = room[id] * 0.99;
+    Object.assign(s.resources, { materials: 1e30, energy: 1e30, research: 1e30 });
+    const { ctx, page, errors } = await open(browser, { seed: JSON.stringify(s) });
+    const st = (fn, arg) => page.evaluate(fn, arg);
+    const text = (sel) => page.textContent(sel);
+    const waves = () => st(() => EE.game.state.expansion.waves.length);
+    check(await page.isVisible('#tab-intergalactic') && !(await page.isVisible('#tab-ark')) && !(await page.$('#res-galaxies')),
+      'FTL IX opens the Intergalactic tab, with no Ark tab or galaxy count before the first jump');
+    check(await page.isVisible('#tab-intergalactic .dot'), 'the tab lights up when a jump is ready');
+    await page.keyboard.press('3');
+    check(await page.isVisible('#jump-intro') && (await text('#galaxies-big')).trim() === '1' && /^The Milky Way/.test((await text('#structure')).trim()),
+      'the Intergalactic tab introduces the jumps and counts one galaxy');
+    check(/Seed Ark Wave 1/.test(await text('#next-wave')) && /^1 galaxy, 100 colonies founded in each$/.test((await text('#wave-size')).trim()) &&
+      /\+1 Ark Core/.test(await text('#next-wave')), 'the next wave: Andromeda, its seed colonies and its Ark Cores');
+    check(/The Milky Way · reached/.test(await text('#structures')) && /The observable universe/.test(await text('#structures')), 'the structures ladder');
+    await page.keyboard.press('j');
+    check(/Press J again to launch Seed Ark Wave 1\./.test(await text('#toast')) && (await waves()) === 1, 'J asks for a second press');
+    await page.keyboard.press('j');
+    check((await waves()) === 2, 'J twice makes the jump');
+    check(/Seed Ark Wave 1: 1 galaxy seeded\. \+1 Ark Core\./.test(await text('#toast')), 'the jump gets a toast');
+    check(/Seed Ark Wave 1 reaches Andromeda, 2\.5 Mly away: 100 colonies founded\. \+1 Ark Core\./.test(await text('#log')) &&
+      /Two galaxies: the Milky Way and Andromeda\./.test(await text('#log')), 'and log entries');
+    await page.waitForSelector('#res-galaxies');
+    check(/^2/.test((await text('#res-galaxies')).trim()) && /Galaxies\s*2\s*Andromeda/.test(await text('#res')), 'the header counts the galaxies');
+    check(!(await page.isVisible('#jump-intro')) && (await text('#galaxies-big')).trim() === '2' && /Seed Ark Wave 2/.test(await text('#next-wave')),
+      'the tab moves on to the next wave');
+    await st(() => { EE.game.state.resources.research = 0; });
+    await page.waitForFunction(() => document.querySelector('#jump').disabled);
+    await page.keyboard.press('j');
+    check(/Not enough research for the next jump yet: affordable in/.test(await text('#toast')), 'J says when the next jump is affordable');
+
+    check(await page.isVisible('#tab-ark') && await page.isVisible('#tab-ark .dot'), 'the first jump opens the Ark tab, lit with a Core to spend');
+    await page.keyboard.press('5');
+    check((await text('#cores-big')).trim() === '1', 'the Ark tab counts the Ark Cores');
+    await page.click('#ark-cargo');
+    check((await st(() => EE.engine.arkLevel(EE.game.state, 'cargo'))) === 1 && (await text('#a-cargo .n')).trim() === '1', 'Buy raises an upgrade a level');
+    check(await page.isDisabled('#ark-cargo') && /2 Ark Cores/.test(await text('#a-cargo')), 'and the next level costs more');
+    check(/Needs Intergalactic Logistics/.test(await text('#a-supply_lines')) && await page.isDisabled('#ark-supply_lines'), 'Supply Lines waits for its research');
+    await st(() => { EE.game.state.ark.cores = 8; });
+    await page.waitForFunction(() => !document.querySelector('#ark-builders').disabled);
+    await page.click('#ark-builders');
+    await page.waitForSelector('#auto-infra');
+    check(/Owned/.test(await text('#ark-builders')) && await page.isChecked('#auto-infra'), 'Autonomous Builders: owned, with a switch');
+    await page.uncheck('#auto-infra');
+    check((await st(() => EE.game.state.ark.autoBuy)) === false, 'the switch turns it off');
+    await page.click('#ark-standing_arks');
+    await page.waitForSelector('#auto-jump');
+    await st(() => { const g = EE.game.state; g.resources.research = EE.engine.jumpCost(g).research * 1.01; });
+    const launched = await page.waitForFunction(() => EE.game.state.expansion.waves.length === 3, null, { timeout: 3000 }).then(() => true, () => false);
+    check(launched && (await st(() => EE.game.state.ark.cores)) === 2, 'Standing Ark Orders launch the next wave by themselves');
+    await page.keyboard.press('3');
+    check(await page.isVisible('#auto-jump-note') && !(await page.isVisible('#tab-intergalactic .dot')), 'the Intergalactic tab says so, and stays unlit');
+
+    await page.keyboard.press('2');
+    const rows = await page.$$eval('#waves tbody tr', (trs) => trs.map((tr) => tr.textContent));
+    check(rows.length === 3 && /^Home · 1 galaxyThe Milky Way/.test(rows[0]) && /^Wave 1 · 1 galaxyAndromeda/.test(rows[1]) &&
+      /^Wave 2 · 3 galaxiesTriangulum, M32 and M110/.test(rows[2]), 'the Expansion tab lists the waves');
+    await page.keyboard.press('6');
+    const stats = await text('#view');
+    check(/Galaxies held\s*5/.test(stats) && /Intergalactic jumps\s*2/.test(stats) && /Ark Cores earned\s*3/.test(stats), 'Stats counts galaxies, jumps and Ark Cores');
+    await page.keyboard.press('4');
+    check(await page.isVisible('#t-intergalactic_logistics'), 'the first jump opens Intergalactic Logistics');
+    await page.keyboard.press('7');
+    check(/J twice to make the next intergalactic jump · 1 to 7 switch tabs/.test(await text('#view')), 'Settings lists the J key');
+    await page.keyboard.press('s');
+    await page.reload();
+    await page.waitForFunction(() => window.EE && EE.game && EE.game.state);
+    check((await waves()) === 3 && (await st(() => EE.engine.arkLevel(EE.game.state, 'builders'))) === 1 && (await st(() => EE.game.state.ark.autoBuy)) === false,
+      'the waves, the Ark and its switches survive a reload');
+    check(errors.length === 0, 'no page errors in the jumps' + (errors.length ? ': ' + errors.join(' | ') : ''));
     await ctx.close();
   }
 
@@ -474,6 +560,9 @@ const seedLocal = (json) => { localStorage.setItem('exodus-engine.save', json); 
   const galaxy = sim.run({ cps: 4, every: 1, hours: 4 }).state;     // a million colonies, FTL IV
   galaxy.lastTick = Date.now();
   galaxy.ui.tab = 'expansion';
+  const cosmos = sim.run({ cps: 4, every: 1, hours: 100, jumps: 6 }).state;  // six jumps, Ark upgrades bought
+  cosmos.lastTick = Date.now();
+  cosmos.ui.tab = 'intergalactic';
   for (const [w, h, name] of [[1280, 800, 'laptop'], [720, 900, 'pane'], [390, 844, 'phone']]) {
     const { ctx, page } = await open(browser, { viewport: { width: w, height: h }, init: seedLocal, arg: JSON.stringify(mid) });
     const wide = () => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
@@ -514,6 +603,25 @@ const seedLocal = (json) => { localStorage.setItem('exodus-engine.save', json); 
     check(inner.concat(tables).every((d) => d <= 0), name + ': no table scrolls sideways (' + inner.join(',') + ')');
     check(x.errors.length === 0, name + ': no page errors in the expansion' + (x.errors.length ? ': ' + x.errors.join(' | ') : ''));
     await x.ctx.close();
+
+    const c = await open(browser, { viewport: { width: w, height: h }, init: seedLocal, arg: JSON.stringify(cosmos) });
+    const over = [];
+    for (const tab of ['intergalactic', 'ark', 'expansion', 'stats']) {
+      await c.page.evaluate((id) => EE.ui.show(id), tab);
+      await c.page.waitForTimeout(100);
+      over.push(await c.page.evaluate(() => Math.max(document.documentElement.scrollWidth - window.innerWidth,
+        ...[...document.querySelectorAll('.scroll')].map((d) => d.scrollWidth - d.clientWidth))));
+      if (SHOTS) await c.page.screenshot({ path: path.join(SHOTS, name + '-' + tab + '-jumps.png'), fullPage: true });
+    }
+    check(over.every((d) => d <= 0), name + ' (' + w + ' px): the Intergalactic, Ark, Expansion and Stats tabs fit, tables too (' + over.join(',') + ')');
+    const bar = await c.page.evaluate(() => {
+      const tabs = [...document.querySelectorAll('.tabs .tab')].map((t) => t.getBoundingClientRect());
+      return { n: tabs.length, scroll: document.querySelector('.tabs').scrollWidth - document.querySelector('.tabs').clientWidth,
+        overlap: tabs.some((a, i) => i > 0 && Math.abs(tabs[i - 1].top - a.top) < 1 && tabs[i - 1].right > a.left + 0.5) };
+    });
+    check(bar.n === 7 && bar.scroll <= 0 && !bar.overlap, name + ': all ' + bar.n + ' tabs show, none overlapping');
+    check(c.errors.length === 0, name + ': no page errors after the jumps' + (c.errors.length ? ': ' + c.errors.join(' | ') : ''));
+    await c.ctx.close();
   }
 
   await browser.close();

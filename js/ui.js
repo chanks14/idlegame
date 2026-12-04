@@ -80,12 +80,15 @@
   let lockedOpen = false;
   let foundedOpen = false;
   let sustainSeen = null;   // flags.selfSustaining at the last refresh (null before the first)
+  let jumpsSeen = null;     // jumps made at the last refresh (null before the first)
+  let jumpArmed = 0;        // when J was first pressed (a second press within JUMP_CONFIRM_MS jumps)
+  const JUMP_CONFIRM_MS = 3000;
 
   // ----- header resources -----
   function renderResources() {
     const s = S();
     const vis = EE.data.resources.filter((r) => r.visible(s));
-    const sig = vis.map((r) => r.id).join() + (s.flags.ftl1 ? ',colonies' : '');
+    const sig = vis.map((r) => r.id).join() + (s.flags.ftl1 ? ',colonies' : '') + (s.flags.intergalactic ? ',galaxies' : '');
     if (sig === resSig) return;
     resSig = sig;
     res = binder();
@@ -99,6 +102,12 @@
       const of = res.text(h('span', { class: 'res-rate' }), () => (EE.engine.fleetOpen(S()) ? 'of ' + EE.data.fleet.goal
         : EE.engine.expansionOpen(S()) ? F.rate(cur.growth) : ''));
       items.push(h('div', { class: 'res-item' }, h('dt', { text: 'Colonies' }), h('dd', null, val, of)));
+    }
+    if (s.flags.intergalactic) {
+      const E = EE.engine;
+      const val = res.text(h('span', { class: 'res-val', id: 'res-galaxies' }), () => F.int(E.galaxiesHeld(S())));
+      const where = res.text(h('span', { class: 'res-rate' }), () => E.structureOf(E.galaxiesHeld(S())).short);
+      items.push(h('div', { class: 'res-item' }, h('dt', { text: 'Galaxies' }), h('dd', null, val, where)));
     }
     $('res').replaceChildren(...items);
   }
@@ -114,8 +123,16 @@
     },
     { id: 'expansion', label: 'Expansion', visible: (s) => EE.engine.expansionOpen(s), build: buildExpansion, sig: expansionSig },
     {
+      id: 'intergalactic', label: 'Intergalactic', visible: (s) => EE.engine.jumpOpen(s), build: buildIntergalactic, sig: interSig,
+      alert: jumpReady, alertText: ', the next jump is ready',
+    },
+    {
       id: 'research', label: 'Research', visible: (s) => s.unlocks.research, build: buildResearch, sig: researchSig,
       alert: researchReady, alertText: ', a technology is ready',
+    },
+    {
+      id: 'ark', label: 'Ark', visible: (s) => !!s.flags.intergalactic, build: buildArk, sig: arkSig,
+      alert: arkReady, alertText: ', an upgrade is affordable',
     },
     { id: 'stats', label: 'Stats', visible: () => true, build: buildStats, sig: statsSig },
     { id: 'options', label: 'Settings', visible: () => true, build: buildSettings },
@@ -232,6 +249,7 @@
       return 'Each ' + t.one + ' makes ' + pct(t.stages[e.stage - 1].yield) + ' of a full colony’s output';
     }
     if (e.type === 'growth') return e.pct ? 'Colonies spread ' + pct(e.pct) + ' faster each' : 'Colonies spread ×' + e.x + ' faster';
+    if (e.type === 'supply') return 'Older waves send the newer ones 1 colonist a second for every ' + F.short(1 / e.rate) + ' colonies they hold';
     return '';
   }
 
@@ -484,10 +502,11 @@
       h('td', { text: F.distance(site.ly) }));
   }
 
-  function checkbox(id, label, key) {
-    const box = h('input', { type: 'checkbox', id, checked: S().fleet[key] });
+  // A switch for the boolean `key` of the object get() returns (the fleet's or the Ark's automation).
+  function checkbox(id, label, get, key) {
+    const box = h('input', { type: 'checkbox', id, checked: get()[key] });
     box.addEventListener('change', () => {
-      S().fleet[key] = box.checked;
+      get()[key] = box.checked;
       refresh();
     });
     return h('label', { class: 'check', for: id }, box, label);
@@ -552,8 +571,8 @@
 
     const mods = E.mods(s);
     const checks = [];
-    if (mods.autoLaunch) checks.push(checkbox('auto-launch', 'Launch ready ships by themselves', 'autoLaunch'));
-    if (mods.autoBuild) checks.push(checkbox('auto-build', 'Keep the yard’s queue full', 'autoBuild'));
+    if (mods.autoLaunch) checks.push(checkbox('auto-launch', 'Launch ready ships by themselves', () => S().fleet, 'autoLaunch'));
+    if (mods.autoBuild) checks.push(checkbox('auto-build', 'Keep the yard’s queue full', () => S().fleet, 'autoBuild'));
     if (checks.length) el.append(h('div', { class: 'row checks' }, checks));
 
     // The five sites after the next one.
@@ -641,7 +660,58 @@
 
   function expansionSig(s) {
     const d = nextDrive(s);
-    return EE.engine.frontier(s) + (d ? d.id : '') + EE.data.infrastructure.map((x) => (EE.engine.isAvailable(s, x) ? 1 : 0)).join('');
+    return EE.engine.frontier(s) + (d ? d.id : '') + EE.data.infrastructure.map((x) => (EE.engine.isAvailable(s, x) ? 1 : 0)).join('') +
+      ',' + s.expansion.waves.length;
+  }
+
+  // "12.5% of the Milky Way settled", or with more galaxies "3.2% of 14 galaxies settled".
+  function settledText() {
+    const s = S();
+    const E = EE.engine;
+    const n = E.galaxiesHeld(s);
+    return share(cur.colonies / E.galaxyRoom(s)) + ' of ' + (n > 1 ? F.int(n) + ' galaxies' : 'the Milky Way') + ' settled';
+  }
+
+  // Where each wave went, and how many galaxies were held once it arrived.
+  function waveTo(s, i) {
+    let held = 0;
+    for (let k = 0; k <= i; k++) held += s.expansion.waves[k].galaxies;
+    return EE.engine.waveDestination(i, s.expansion.waves[i].galaxies, held).to;
+  }
+
+  // A wave's growth a second, or nothing once it is all but full.
+  function growthText(rate) {
+    return rate >= 0.01 ? F.rate(rate) : '';
+  }
+
+  // The waves of galaxies: where each went and its galaxies, its colonies and their growth, the share settled.
+  function waveTable(el, b) {
+    const s = S();
+    const E = EE.engine;
+    const local = { list: [], g: 0 };
+    b.run(() => {
+      local.list = E.waveStates(S(), cur.rates.mods);
+      local.g = E.growthRate(S(), cur.rates.mods);
+    });
+    const per = E.roomPerGalaxy();
+    const rows = s.expansion.waves.map((w, i) => {
+      const at = () => local.list[i] || { n: 0, reach: 0, free: 0, a: 0 };
+      return h('tr', { id: 'wave-' + i },
+        h('th', { scope: 'row' }, h('span', { text: (i ? 'Wave ' + i : 'Home') + ' · ' + F.int(w.galaxies) + (w.galaxies === 1 ? ' galaxy' : ' galaxies') }),
+          h('span', { class: 'note2', text: cap(waveTo(s, i)) })),
+        h('td', null, b.text(h('span'), () => F.int(at().n)), b.text(h('span', { class: 'note2' }), () => growthText(E.waveRate(at(), local.g)))),
+        b.text(h('td'), () => share(at().n / (w.galaxies * per))));
+    });
+    el.append(
+      h('h2', { class: 'label section-head', text: 'Waves' }),
+      h('div', { class: 'scroll' }, h('table', { class: 'stats named regions', id: 'waves' },
+        h('thead', null, h('tr', null, ['Wave', 'Colonies', 'Settled'].map((x) => h('th', { scope: 'col', text: x })))),
+        h('tbody', null, rows))),
+    );
+  }
+
+  function cap(text) {
+    return text.charAt(0).toUpperCase() + text.slice(1);
   }
 
   // "Stage II: Rotating Cylinders · 35% yield" for the stage a kind of world has reached.
@@ -690,19 +760,21 @@
     });
 
     if (ly <= EE.data.fleet.reach) el.append(sustainPanel());
-    if (!drive && here === R.length - 1) {
+    if (!drive && here === R.length - 1 && !s.flags.intergalactic) {
       el.append(h('section', { class: 'goal', id: 'galaxy-reach' },
         h('h2', { text: 'The whole Milky Way is in reach' }),
         h('p', { text: 'Every one of its ' + F.short(EE.data.galaxy.systems) + ' star systems is inside the frontier.' }),
-        h('p', { class: 'dim', text: 'Intergalactic travel comes in a later build. The colonies keep filling the galaxy in the meantime.' })));
+        h('p', { class: 'dim', text: 'Seed arks can now cross to Andromeda: the first intergalactic jump is on the Intergalactic tab. ' +
+          'The colonies keep filling the galaxy in the meantime.' })));
     }
 
     el.append(
       h('h2', { class: 'label', text: 'Colonies' }),
       b.text(h('p', { class: 'big', id: 'colonies-total' }), () => F.int(cur.colonies)),
       h('p', { class: 'sub' }, b.text(h('span'), () => F.rate(cur.growth)),
-        b.text(h('span', { class: 'dim' }), () => ' · ' + share(cur.colonies / E.galaxyRoom(S())) + ' of the Milky Way settled')),
+        b.text(h('span', { class: 'dim', id: 'settled' }), () => ' · ' + settledText())),
     );
+    if (s.expansion.waves.length > 1) waveTable(el, b);
 
     // The frontier and how full it is.
     const filled = () => cur.fill.colonies / cur.fill.reach;
@@ -775,8 +847,240 @@
     );
   }
 
+  // ----- Intergalactic (from FTL IX: the jumps) -----
+  function interSig(s) {
+    const E = EE.engine;
+    const m = E.mods(s);
+    return E.jumps(s) + E.jumpBlock(s) + (m.autoJump && s.ark.autoJump ? 'A' : '') + (m.supply > 0 ? 'S' : '');
+  }
+
+  // A dot on the tab when the next jump can be made and Standing Ark Orders will not make it.
+  function jumpReady(s) {
+    const E = EE.engine;
+    const m = E.mods(s);
+    return E.canJump(s, m) && !(m.autoJump && s.ark.autoJump);
+  }
+
+  // The next wave: its number, galaxies, where it goes and the Ark Cores it brings.
+  function nextWave(s, m) {
+    const E = EE.engine;
+    const index = s.expansion.waves.length;
+    const size = E.nextWaveSize(s, m);
+    const dest = E.waveDestination(index, size, E.galaxiesHeld(s) + size);
+    return { index, size, dest, cores: E.coresFor(size), from: s.expansion.waves[index - 1] };
+  }
+
+  function waveAbout(w, m) {
+    if (w.dest.named) return w.dest.named.about;
+    return 'Each of the ' + F.int(w.from.galaxies) + ' galaxies of Wave ' + (w.index - 1) + ' sends ' + m.branching + ' arks ' + w.dest.to + '.';
+  }
+
+  // "Galaxies of the newest wave: 34% settled".
+  function newestText() {
+    const s = S();
+    const E = EE.engine;
+    const i = s.expansion.waves.length - 1;
+    const w = s.expansion.waves[i];
+    let n = 0;
+    for (const t of EE.data.tiers) n += w.colonies[t.id] || 0;
+    return (i ? 'Wave ' + i : 'The Milky Way') + ', ' + share(n / (w.galaxies * E.roomPerGalaxy())) + ' settled';
+  }
+
+  function supplyText(m) {
+    const E = EE.engine;
+    if (!(m.supply > 0)) return S().flags.intergalactic ? 'Needs Intergalactic Logistics' : 'After the first jump';
+    const list = E.waveStates(S(), m);
+    return F.num(list[list.length - 1].a) + ' colonists a second';
+  }
+
+  function buildIntergalactic(el, b) {
+    const s = S();
+    const E = EE.engine;
+    const IG = EE.data.intergalactic;
+    const m = () => cur.rates.mods;
+    const held = () => E.galaxiesHeld(S());
+    const full = E.jumpBlock(s) === 'universe';
+
+    if (!s.flags.intergalactic) {
+      el.append(h('section', { class: 'goal', id: 'jump-intro' },
+        h('h2', { text: 'Seed arks' }),
+        h('p', { text: 'With the whole Milky Way in reach, seed arks can cross the ' + F.distance(IG.named[0].ly) + ' to Andromeda. A jump is ' +
+          'paid for in research and resets nothing: it adds a wave of galaxies that the colonies fill by themselves.' }),
+        h('p', { class: 'dim', text: 'After Andromeda, every galaxy of the newest wave sends ' + IG.branching + ' arks onward. Each jump ' +
+          'brings Ark Cores, spent on the Ark tab, and costs more research for every galaxy held.' })));
+    }
+    el.append(
+      h('h2', { class: 'label', text: 'Galaxies' }),
+      b.text(h('p', { class: 'big', id: 'galaxies-big' }), () => F.int(held())),
+      h('p', { class: 'sub' }, b.text(h('span', { id: 'structure' }), () => cap(E.structureOf(held()).name)),
+        b.text(h('span', { class: 'dim' }), () => ' · ' + share(held() / IG.universe) + ' of the observable universe')),
+    );
+
+    if (full) {
+      el.append(h('section', { class: 'goal', id: 'universe-held' },
+        h('h2', { text: 'The observable universe is held' }),
+        h('p', { text: 'All ' + F.short(IG.universe) + ' of its galaxies hold colonies, and the colonies keep filling them.' }),
+        h('p', { class: 'dim', text: 'The Big Crunch comes in a later build.' })));
+    } else {
+      const go = h('button', { class: 'btn', type: 'button', id: 'jump', 'aria-describedby': 'name-wave' }, 'Jump', h('kbd', { 'aria-hidden': 'true', text: 'J' }));
+      b.prop(go, 'disabled', () => !E.canJump(S(), m()));
+      go.addEventListener('click', () => jump(false));
+      const nw = () => nextWave(S(), m());
+      el.append(
+        h('h2', { class: 'label section-head', text: 'Next jump' }),
+        h('div', { class: 'ledger' }, h('div', { class: 'item', id: 'next-wave' },
+          b.text(h('span', { class: 'n', title: 'Wave' }), () => F.int(nw().index)),
+          h('div', { class: 'what' },
+            h('h3', { id: 'name-wave' }, b.text(h('span'), () => 'Seed Ark Wave ' + nw().index),
+              b.text(h('span', { class: 'where' }), () => (nw().dest.named ? ' · ' + F.distance(nw().dest.named.ly) : ''))),
+            b.text(h('p', { class: 'about' }), () => waveAbout(nw(), m()))),
+          h('div', { class: 'nums' },
+            b.text(h('p', { class: 'out', id: 'wave-size' }), () => F.int(nw().size) + (nw().size === 1 ? ' galaxy, ' : ' galaxies, ') +
+              F.short(m().seeds) + ' colonies founded in each'),
+            b.text(h('p', { class: 'total' }), () => '+' + nw().cores + (nw().cores === 1 ? ' Ark Core' : ' Ark Cores')),
+            priceView(b, Object.keys(IG.cost), () => E.jumpCost(S(), m()))),
+          go)),
+      );
+      const auto = h('p', { class: 'dim', id: 'auto-jump-note', text: 'Standing Ark Orders launch each wave as soon as its research is paid for (switch on the Ark tab).' });
+      b.prop(auto, 'hidden', () => !(m().autoJump && S().ark.autoJump));
+      el.append(auto);
+    }
+
+    const rows = [
+      ['Jumps made', () => F.int(E.jumps(S()))],
+      ['Newest wave', newestText],
+      ['Branching factor', () => m().branching + ' arks per galaxy'],
+      ['Seed colonies', () => F.short(m().seeds) + ' per galaxy'],
+      ['Supply to the newest wave', () => supplyText(m())],
+      ['Price per galaxy held', () => F.num(E.jumpCost(S(), m()).research / held()) + ' research'],
+      ['Price growth', () => '×' + IG.costGrowth + ' per jump'],
+      ['Ark Cores to spend', () => F.int(S().ark.cores)],
+    ];
+    el.append(
+      h('h2', { class: 'label section-head', text: 'Seed arks' }),
+      h('div', { class: 'scroll' }, h('table', { class: 'stats wrap', id: 'jump-stats' }, h('tbody', null, rows.map(([label, fn]) =>
+        h('tr', null, h('th', { scope: 'row', text: label }), b.text(h('td'), fn)))))),
+    );
+
+    // The structures on the way out, by galaxies held.
+    const here = E.structureOf(held());
+    const ladder = IG.structures.map((x) => h('tr', { class: x.at < here.at ? 'reached' : x === here ? 'here' : 'ahead' },
+      h('th', { scope: 'row' }, h('span', { text: cap(x.name) }), x.at <= here.at ? h('span', { class: 'tag', text: ' · reached' }) : null,
+        h('span', { class: 'note2', text: x.about })),
+      h('td', { text: F.short(x.at) })));
+    el.append(
+      h('h2', { class: 'label section-head', text: 'Structures' }),
+      h('div', { class: 'scroll' }, h('table', { class: 'stats named regions', id: 'structures' },
+        h('thead', null, h('tr', null, h('th', { scope: 'col', text: 'Structure' }), h('th', { scope: 'col', text: 'Galaxies' }))),
+        h('tbody', null, ladder))),
+    );
+  }
+
+  // Makes the next jump (button, or J pressed twice within JUMP_CONFIRM_MS). Says why when it cannot.
+  function jump(fromKey) {
+    const s = S();
+    const E = EE.engine;
+    if (!E.jumpOpen(s)) return;
+    if (E.jumpBlock(s) === 'universe') {
+      toast('Every galaxy in the observable universe is already held.');
+      return;
+    }
+    if (!E.canJump(s)) {
+      jumpArmed = 0;
+      const wait = etaText(E.jumpCost(s));
+      toast('Not enough research for the next jump yet' + (wait ? ': ' + wait : '') + '.');
+      return;
+    }
+    const now = Date.now();
+    if (fromKey && now - jumpArmed > JUMP_CONFIRM_MS) {
+      jumpArmed = now;
+      toast('Press J again to launch Seed Ark Wave ' + s.expansion.waves.length + '.');
+      return;
+    }
+    jumpArmed = 0;
+    if (E.jump(s, now)) refresh();
+  }
+
+  // ----- Ark (from the first jump) -----
+  function arkSig(s) {
+    const E = EE.engine;
+    const m = E.mods(s);
+    return EE.data.ark.map((d) => E.arkBlock(s, d) || '-').join() + (m.autoBuy ? 'B' : '') + (m.autoJump ? 'J' : '');
+  }
+
+  function arkReady(s) {
+    return EE.data.ark.some((d) => EE.engine.canBuyArk(s, d.id));
+  }
+
+  function arkEffect(e) {
+    if (e.type === 'branching') return 'Each galaxy of the newest wave sends ' + e.add + ' more ark' + (e.add === 1 ? '' : 's');
+    if (e.type === 'seeds') return 'Seed arks found ×' + e.x + ' colonies';
+    if (e.type === 'supply') return 'Supply ×' + e.x;
+    if (e.type === 'output') return 'Everything produced ×' + e.x;
+    if (e.type === 'growth') return 'Colonies spread ' + pct(e.pct) + ' faster';
+    if (e.type === 'jumpCost') return 'Jumps cost ×' + e.x + ' research';
+    if (e.type === 'offline') return 'Time away counts for ' + e.hours + ' more hours';
+    if (e.type === 'autoBuy') return 'Infrastructure builds itself, as Max all does';
+    if (e.type === 'autoJump') return 'Each wave launches as soon as its research is paid for';
+    return '';
+  }
+
+  // What `n` levels of an effect add up to: "×1,000", "+50%", "+2 arks".
+  function arkTotal(e, n) {
+    if (e.type === 'branching') return '+' + e.add * n + (e.add * n === 1 ? ' ark' : ' arks');
+    if (e.type === 'growth') return '+' + pct(e.pct * n) + ' growth';
+    if (e.type === 'offline') return '+' + e.hours * n + ' hours';
+    if (e.x) return '×' + F.short(Math.pow(e.x, n));
+    return '';
+  }
+
+  function arkRow(def, b) {
+    const E = EE.engine;
+    const id = def.id;
+    const level = () => E.arkLevel(S(), id);
+    const block = () => E.arkBlock(S(), def);
+    const cost = () => E.arkCost(S(), def);
+    const btn = h('button', { class: 'btn', type: 'button', id: 'ark-' + id, 'aria-describedby': 'aname-' + id });
+    b.text(btn, () => (block() === 'max' ? (def.max === 1 ? 'Owned' : 'Maxed') : 'Buy'));
+    b.prop(btn, 'disabled', () => !E.canBuyArk(S(), id));
+    btn.addEventListener('click', () => {
+      if (E.buyArk(S(), id, Date.now())) refresh();
+    });
+    const price = h('p', { class: 'price' });
+    b.text(price, () => (block() === 'max' ? '' : block() === 'needs' ? 'Needs ' + E.tech(def.needs).name
+      : F.int(cost()) + (cost() === 1 ? ' Ark Core' : ' Ark Cores')));
+    b.cls(price, 'short', () => !block() && S().ark.cores < cost());
+    return h('div', { class: 'item', id: 'a-' + id },
+      b.text(h('span', { class: 'n', title: 'Level' }), () => F.int(level())),
+      h('div', { class: 'what' }, h('h3', { id: 'aname-' + id, text: def.name }), h('p', { class: 'about', text: def.about })),
+      h('div', { class: 'nums' },
+        h('p', { class: 'out', text: def.effects.map(arkEffect).join('. ') + (def.max > 1 ? ', up to ' + def.max + ' levels' : '') }),
+        b.text(h('p', { class: 'total' }), () => (level() && def.max !== 1 ? def.effects.map((e) => arkTotal(e, level())).join(', ') + ' in total' : '')),
+        price),
+      btn);
+  }
+
+  function buildArk(el, b) {
+    const E = EE.engine;
+    const m = E.mods(S());
+    el.append(
+      h('h2', { class: 'label', text: 'Ark Cores' }),
+      b.text(h('p', { class: 'big', id: 'cores-big' }), () => F.int(S().ark.cores)),
+      h('p', { class: 'sub' }, b.text(h('span'), () => F.int(S().ark.earned)),
+        h('span', { class: 'dim', text: ' earned from the jumps so far. The upgrades last through every jump.' })),
+    );
+    const checks = [];
+    if (m.autoBuy) checks.push(checkbox('auto-infra', 'Build infrastructure by itself', () => S().ark, 'autoBuy'));
+    if (m.autoJump) checks.push(checkbox('auto-jump', 'Launch each wave once it is paid for', () => S().ark, 'autoJump'));
+    if (checks.length) el.append(h('div', { class: 'row checks' }, checks));
+    el.append(
+      h('h2', { class: 'label section-head', text: 'Ark tree' }),
+      h('div', { class: 'ledger' }, EE.data.ark.map((d) => arkRow(d, b))),
+    );
+  }
+
   // ----- Research -----
-  const FLAG_WAIT = { selfSustaining: 'the hundredth colony' };
+  const FLAG_WAIT = { selfSustaining: 'the hundredth colony', intergalactic: 'the first intergalactic jump' };
 
   function researchSig(s) {
     const E = EE.engine;
@@ -841,6 +1145,10 @@
     }
     for (const t of waiting) {
       el.append(h('p', { class: 'note', text: t.name + ' opens with ' + (FLAG_WAIT[t.needsFlag] || 'a later milestone') + '.' }));
+    }
+    if (E.jumpOpen(s) && E.jumpBlock(s) !== 'universe') {
+      el.append(b.text(h('p', { class: 'note', id: 'next-jump-note' }), () => 'Next: Seed Ark Wave ' +
+        S().expansion.waves.length + ', on the Intergalactic tab.'));
     }
     if (repeat.length) {
       el.append(
@@ -917,7 +1225,7 @@
 
   // ----- Stats -----
   function statsSig(s) {
-    return String(!!s.unlocks.energy) + !!s.unlocks.research + !!s.flags.ftl1 + !!s.flags.selfSustaining;
+    return String(!!s.unlocks.energy) + !!s.unlocks.research + !!s.flags.ftl1 + !!s.flags.selfSustaining + !!s.flags.intergalactic;
   }
 
   function buildStats(el, b) {
@@ -931,8 +1239,14 @@
       ['Time to FTL I', () => (S().stats.ftl1At ? F.time(S().stats.ftl1At) : 'Not yet')],
       s.flags.ftl1 && ['Time to 100 colonies', () => (S().stats.colony100At ? F.time(S().stats.colony100At) : 'Not yet')],
       s.flags.selfSustaining && ['Colonies', () => F.int(cur.colonies)],
-      s.flags.selfSustaining && ['Share of the Milky Way settled', () => share(cur.colonies / EE.engine.galaxyRoom(S()))],
+      s.flags.selfSustaining && ['Share of the Milky Way settled', () => share(EE.engine.milkyWayShare(S()))],
       s.flags.selfSustaining && ['Frontier', () => F.distance(EE.engine.frontier(S()))],
+      s.flags.intergalactic && ['Galaxies held', () => F.int(EE.engine.galaxiesHeld(S()))],
+      s.flags.intergalactic && ['Share of the observable universe', () => share(EE.engine.galaxiesHeld(S()) / EE.data.intergalactic.universe)],
+      s.flags.intergalactic && ['Intergalactic jumps', () => F.int(EE.engine.jumps(S()))],
+      s.flags.intergalactic && ['Time to the first jump', () => F.time(S().stats.firstJumpAt)],
+      s.flags.intergalactic && ['Fastest jump', () => (S().stats.fastestJump ? F.time(S().stats.fastestJump) : 'After the second jump')],
+      s.flags.intergalactic && ['Ark Cores earned', () => F.int(S().ark.earned)],
       s.flags.ftl1 && ['Colonies founded by ship', () => F.int(S().fleet.founded)],
       s.flags.ftl1 && ['Colony ships built', () => F.int(S().stats.shipsBuilt)],
       s.flags.ftl1 && ['Distance flown by colony ships', () => F.distance(S().stats.lyFlown)],
@@ -1067,7 +1381,8 @@
         h('div', { class: 'row' }, resetBtn)),
       h('p', { class: 'dim keys', text: 'Keys: M mine · B buy the most of every structure' +
         (EE.engine.expansionOpen(s) ? ' (on the Expansion tab, of every piece of infrastructure)' : '') +
-        (EE.engine.fleetOpen(s) ? ' · C build a colony ship · L launch' : '') + ' · 1 to ' + visibleTabs().length + ' switch tabs · S save' }),
+        (EE.engine.fleetOpen(s) ? ' · C build a colony ship · L launch' : '') +
+        (EE.engine.jumpOpen(s) ? ' · J twice to make the next intergalactic jump' : '') + ' · 1 to ' + visibleTabs().length + ' switch tabs · S save' }),
     );
   }
 
@@ -1138,6 +1453,14 @@
     if (t.id !== viewTab || (t.sig && t.sig(s) !== viewSig)) buildViewOnly();
     if (sustainSeen === false && s.flags.selfSustaining) toast('Self-Sustaining Expansion: one hundred colonies.');
     sustainSeen = s.flags.selfSustaining;
+    const jumps = EE.engine.jumps(s);
+    if (jumpsSeen !== null && jumps > jumpsSeen) {
+      const w = s.expansion.waves[jumps];
+      const cores = EE.engine.coresFor(w.galaxies);
+      toast('Seed Ark Wave ' + jumps + ': ' + F.int(w.galaxies) + (w.galaxies === 1 ? ' galaxy' : ' galaxies') + ' seeded. +' + cores +
+        (cores === 1 ? ' Ark Core.' : ' Ark Cores.'));
+    }
+    jumpsSeen = jumps;
     for (const f of res.fns) f();
     for (const f of shell.fns) f();
     for (const f of view.fns) f();
@@ -1151,6 +1474,7 @@
     tabShown = null;
     logSeen = -1;
     sustainSeen = null;
+    jumpsSeen = null;
     F.setNotation(S().settings.notation);
     buildView();
   }
@@ -1163,5 +1487,5 @@
     rebuild();
   }
 
-  EE.ui = { init, refresh, rebuild, toast, show, visibleTabs, buyAll, mine: () => mine($('mine')), orderShip, launch };
+  EE.ui = { init, refresh, rebuild, toast, show, visibleTabs, buyAll, mine: () => mine($('mine')), orderShip, launch, jump };
 })(globalThis.EE);

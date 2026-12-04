@@ -7,14 +7,22 @@
 //   Every other technology costs a share (ANCHOR) of the drive after the one that opens it, in its own
 //   resources: repeatable research the price of its first level. Infrastructure: its first piece costs
 //   a share of that drive's materials.
-// Run: node tools/tune.js [--fill 0.85] [--write]   (about a minute)
-//   --write   writes the prices into js/data/research.js and js/data/infrastructure.js
+//   The intergalactic jumps (data/intergalactic.js): the first becomes affordable JUMP1 seconds after 70% of
+//   the Milky Way is settled (the price per galaxy is bisected). Then costGrowth is bisected until the
+//   second half of the jumps, to the whole observable universe, takes as long on average as the first half.
+//   Intergalactic Logistics costs LOGISTICS of the first jump's research, and energy in the proportion of
+//   the bot's income at 70%.
+// Run: node tools/tune.js [--fill 0.85] [--write]   (about three minutes)
+//   --write   writes the prices into js/data/research.js, js/data/infrastructure.js and
+//             js/data/intergalactic.js
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
 const sim = require('./sim.js');
 
 const FIRST = 660;
+const JUMP1 = 2 * 3600;
+const LOGISTICS = 0.1;
 const SHAPE = { research: 1, energy: 1, materials: 0.5 };
 const ANCHOR = {
   planetary_engineering: ['ftl3', 0.02], twilight_2: ['ftl3', 0.04], arid_2: ['ftl3', 0.05], furnace_2: ['ftl3', 0.05],
@@ -112,6 +120,57 @@ for (const x of rows) {
 }
 console.log('70% of the Milky Way at ' + (all.shareAt[0.7] ? hms(all.shareAt[0.7]) : 'never') + ' (a new game, active bot)');
 
+// ----- the jumps, played on from the bot's game at 70% of the Milky Way -----
+const IG = EE.data.intergalactic;
+const t70 = all.shareAt[0.7];
+const at70 = E.production(all.state);
+const logistics = item('intergalactic_logistics');
+function firstJump(scale) {
+  IG.cost = { research: sig(scale * at70.research) };
+  return sim.run({ state: all.state, hours: 80, jumps: 1 }).jumpAt[1];
+}
+let lo = Math.log(60);
+let hi = Math.log(1e7);
+for (let i = 0; i < 24; i++) {
+  const mid = (lo + hi) / 2;
+  const at = firstJump(Math.exp(mid));
+  if (at !== undefined && at - t70 < JUMP1) lo = mid;
+  else hi = mid;
+}
+const jump1 = firstJump(Math.exp(hi));
+logistics.cost = {
+  research: sig(LOGISTICS * IG.cost.research),
+  energy: sig((LOGISTICS * IG.cost.research * at70.energy) / at70.research),
+};
+// Plays every jump with the price growing ×g per jump; ratio: the second half's mean time per jump over the
+// first half's (Infinity when a day passes without a jump).
+function cycle(g) {
+  IG.costGrowth = g;
+  const r = sim.run({ state: all.state, hours: 5000, jumps: 99, stop: (s) => E.jumps(s) >= 1 && s.time.cycle - s.stats.lastJumpAt > 86400 });
+  const at = r.jumpAt.slice(1);
+  const gaps = at.slice(1).map((x, i) => x - at[i]);
+  const half = Math.floor(gaps.length / 2);
+  const mean = (a) => a.reduce((x, y) => x + y, 0) / a.length;
+  const ratio = E.jumpBlock(r.state) === 'universe' ? mean(gaps.slice(half)) / mean(gaps.slice(0, half)) : Infinity;
+  return { r, at, gaps, ratio };
+}
+lo = 1;
+hi = 1.6;
+for (let i = 0; i < 9; i++) {
+  const mid = (lo + hi) / 2;
+  if (cycle(mid).ratio < 1) lo = mid;
+  else hi = mid;
+}
+const run = cycle(Number(((lo + hi) / 2).toFixed(3)));
+console.log('\njump    time    after  galaxies held     research/s');
+run.r.timeline.filter((x) => x[3] === 'jump').forEach((x, i) => {
+  console.log(String(x[1]).padStart(4) + hms(x[0]).padStart(9) + (i ? (Math.round((x[0] - run.at[i - 1]) / 60) + 'm') : '').padStart(9) +
+    F.short(run.r.state.expansion.waves.slice(0, x[1] + 1).reduce((n, w) => n + w.galaxies, 0)).padStart(15) + F.num(x[2].research).padStart(15));
+});
+console.log('First jump at ' + hms(jump1) + ' (' + Math.round((jump1 - t70) / 60) + ' minutes after 70%), ' + F.num(IG.cost.research) +
+  ' research per galaxy held, ×' + IG.costGrowth + ' per jump; the observable universe at ' + hms(run.at[run.at.length - 1]) +
+  ' (later half ×' + run.ratio.toFixed(2) + ' the earlier half). Intergalactic Logistics: ' + literal(logistics.cost));
+
 // Rewrites the cost literals in the data files.
 function literal(c) {
   const num = (x) => {
@@ -137,8 +196,15 @@ function rewrite(file, ids) {
   fs.writeFileSync(p, src);
 }
 if (args.includes('--write')) {
-  const techs = EE.data.research.filter((t) => /^ftl[2-9]$/.test(t.id) || ANCHOR[t.id]).map((t) => t.id);
+  const techs = EE.data.research.filter((t) => /^ftl[2-9]$/.test(t.id) || ANCHOR[t.id] || t === logistics).map((t) => t.id);
   rewrite('research.js', techs);
   rewrite('infrastructure.js', EE.data.infrastructure.map((d) => d.id));
-  console.log('Prices written to js/data/research.js and js/data/infrastructure.js.');
+  const p = path.join(__dirname, '..', 'js', 'data', 'intergalactic.js');
+  let src = fs.readFileSync(p, 'utf8');
+  for (const [re, value] of [[/(\n {4}cost: )\{[^}]*\}/g, literal(IG.cost)], [/(\n {4}costGrowth: )[0-9.]+/g, String(IG.costGrowth)]]) {
+    if ((src.match(re) || []).length !== 1) throw new Error('cannot find ' + re + ' in intergalactic.js');
+    src = src.replace(re, (whole, head) => head + value);
+  }
+  fs.writeFileSync(p, src);
+  console.log('Prices written to js/data/research.js, js/data/infrastructure.js and js/data/intergalactic.js.');
 }

@@ -1,14 +1,15 @@
-// Pacing bot: plays the Sol phase, the colony-ship phase and the expansion headless and reports when
-// each technology is researched, when FTL I is reached (PLAN.md target: about 10–30 minutes of play),
-// when the 100th colony is founded (target: about an hour from a new game), and how the colonies
-// spread through the Milky Way after that.
+// Pacing bot: plays the Sol phase, the colony-ship phase, the expansion and the intergalactic jumps
+// headless and reports when each technology is researched, when FTL I is reached (PLAN.md target: about
+// 10–30 minutes of play), when the 100th colony is founded (target: about an hour from a new game), how the
+// colonies spread through the Milky Way after that, and when each jump is made.
 //
-// Run: node tools/sim.js [--cps 4] [--every 1] [--hours 30] [--fleet] [--quiet]
+// Run: node tools/sim.js [--cps 4] [--every 1] [--hours 30] [--fleet] [--jumps N] [--quiet]
 //   --cps N      presses of Mine per second until Autonomous Mining (0 = never clicks)
 //   --every N    seconds between the bot's decisions (300 = a player checking in every 5 minutes); after
 //                the hundredth colony it decides at most every 5 seconds
 //   --hours N    give up after this much game time
 //   --fleet      stop at the 100th colony
+//   --jumps N    play on until N intergalactic jumps (default: stop at 70% of the Milky Way)
 //
 // The bot researches whatever it can afford. It launches every ready colony ship it can fuel and
 // keeps the yard's queue full. Then it picks a goal, the open technology it can afford soonest,
@@ -17,7 +18,9 @@
 // next technology does the same. After the hundredth colony Sol's structures no longer matter: it
 // researches every technology it can afford, then buys repeatable research and infrastructure one at a
 // time while a purchase brings the goal closer (or leaves it where it was), taking the one that brings
-// it closest. With nothing left to save for, it buys the cheapest.
+// it closest. With nothing left to save for, it buys the cheapest. The next intergalactic jump is a goal
+// like a technology, and the bot jumps as soon as it can. It spends Ark Cores at once on the cheapest Ark
+// upgrade, leaving out Long Watch (only the offline cap).
 'use strict';
 const path = require('node:path');
 
@@ -25,7 +28,7 @@ function load() {
   if (globalThis.EE && globalThis.EE.engine && globalThis.EE.data.research) return globalThis.EE;
   const JS = path.join(__dirname, '..', 'js');
   for (const f of ['namespace', 'config', 'data/resources', 'data/sol', 'data/tiers', 'data/research', 'data/stars',
-    'data/fleet', 'data/galaxy', 'data/infrastructure', 'format', 'state', 'engine']) {
+    'data/fleet', 'data/galaxy', 'data/infrastructure', 'data/intergalactic', 'data/ark', 'format', 'state', 'engine']) {
     require(path.join(JS, f + '.js'));
   }
   return globalThis.EE;
@@ -185,9 +188,26 @@ function etaWith(E, s, goal, c) {
   }
 }
 
+// Jumps while it can, then spends the Ark Cores.
+function jumpStep(EE, s) {
+  const E = EE.engine;
+  while (E.jump(s, 0));
+  for (let guard = 0; guard < 1000; guard++) {
+    let best = null;
+    let price = Infinity;
+    for (const def of EE.data.ark) {
+      if (E.arkBlock(s, def) || def.effects.every((e) => e.type === 'offline')) continue;
+      const c = E.arkCost(s, def);
+      if (c < price) { best = def; price = c; }
+    }
+    if (!best || !E.buyArk(s, best.id, 0)) return;
+  }
+}
+
 function expansionStep(EE, s, timeline) {
   const E = EE.engine;
   researchAll(EE, s, timeline);
+  jumpStep(EE, s);
   const r = E.rates(s);
   const model = E.growthModel(s, r);
   let goal = null;
@@ -196,6 +216,11 @@ function expansionStep(EE, s, timeline) {
     if (t.repeat || !E.techAvailable(s, t)) continue;
     const eta = E.etaGrowing(s, t.cost, r, model);
     if (!goal || eta < wait) { goal = t; wait = eta; }
+  }
+  if (!E.jumpBlock(s)) {
+    const cost = E.jumpCost(s);
+    const eta = E.etaGrowing(s, cost, r, model);
+    if (!goal || eta < wait) { goal = { cost }; wait = eta; }
   }
   for (let guard = 0; guard < 1000; guard++) {
     const list = extras(EE, s).filter((c) => E.canPay(s.resources, c.cost));
@@ -222,20 +247,21 @@ function expansionStep(EE, s, timeline) {
   }
 }
 
-// Adds the expansion's marks passed since `before` colonies: every power of ten from a thousand and
-// the shares of the galaxy in SHARES.
+// Adds the expansion's marks passed since `before` colonies (`home`: the share of the Milky Way settled
+// then): every power of ten from a thousand and the shares of the Milky Way in SHARES.
 const SHARES = [0.01, 0.1, 0.5, 0.7, 0.99];
-function noteGrowth(E, s, before, timeline) {
+function noteGrowth(E, s, before, home, timeline) {
   const after = E.colonyTotal(s);
   const p = () => Object.assign({}, E.production(s));
   for (let n = 1000; n <= after; n *= 10) if (before < n) timeline.push([s.time.cycle, n, p(), 'colonies']);
-  const all = E.galaxyRoom(s);
-  for (const f of SHARES) if (before < f * all && after >= f * all) timeline.push([s.time.cycle, f, p(), 'share']);
+  const share = E.milkyWayShare(s);
+  for (const f of SHARES) if (home < f && share >= f) timeline.push([s.time.cycle, f, p(), 'share']);
 }
 
-// o.state: play on from this state (a copy) instead of a new game; o.stop(s): stop when it returns true.
+// o.state: play on from this state (a copy) instead of a new game; o.stop(s): stop when it returns true;
+// o.jumps: play on until this many jumps instead of stopping at o.share of the Milky Way.
 function run(opts) {
-  const o = Object.assign({ cps: 4, every: 1, hours: 30, fleet: false, share: 0.7 }, opts);
+  const o = Object.assign({ cps: 4, every: 1, hours: 30, fleet: false, share: 0.7, jumps: 0 }, opts);
   const EE = load();
   const E = EE.engine;
   const s = o.state ? JSON.parse(JSON.stringify(o.state)) : EE.state.create(0);
@@ -245,29 +271,42 @@ function run(opts) {
   let presses = 0;
   const colonyAt = [];
   const shareAt = {};
-  const done = () => (o.fleet ? s.flags.selfSustaining : E.expansionOpen(s) && E.colonyTotal(s) >= o.share * E.galaxyRoom(s)) ||
-    (o.stop && o.stop(s));
+  const done = () => (o.fleet ? s.flags.selfSustaining
+    : o.jumps ? E.jumps(s) >= o.jumps || E.jumpBlock(s) === 'universe'
+      : E.expansionOpen(s) && E.milkyWayShare(s) >= o.share) || (o.stop && o.stop(s));
+  // Jumps made by the bot or by Standing Ark Orders go in the timeline after each step.
+  let jumpsSeen = E.jumps(s);
+  const noteJumps = () => {
+    for (; jumpsSeen < E.jumps(s); jumpsSeen++) {
+      timeline.push([s.time.cycle, jumpsSeen + 1, Object.assign({}, E.production(s)), 'jump', s.expansion.waves[jumpsSeen + 1].galaxies]);
+    }
+  };
   for (let t = start; t < o.hours * 3600 && !done();) {
     // The expansion's growth has a closed form, so its steps can be long, and the bot decides less often.
     const every = E.expansionOpen(s) ? Math.max(5, o.every) : o.every;
     const step = E.expansionOpen(s) ? 5 : 0.25;
     const founded = s.fleet.founded;
     const before = E.expansionOpen(s) ? E.colonyTotal(s) : Infinity;
+    const home = E.expansionOpen(s) ? E.milkyWayShare(s) : 0;
     E.tick(s, step);
     t += step;
     noteColonies(E, s, founded, timeline, ' (automatic)');
-    if (before < Infinity) noteGrowth(E, s, before, timeline);
+    if (before < Infinity) noteGrowth(E, s, before, home, timeline);
     if (o.cps > 0 && !E.mods(s).autoMine) {
       presses += o.cps * step;
       for (; presses >= 1; presses -= 1) E.mine(s);
     }
+    noteJumps();
     if (t >= nextDecision - 1e-9) {
       nextDecision = Math.max(nextDecision + every, t);
       decide(EE, s, o, timeline);
+      noteJumps();
     }
     while (colonyAt.length < s.fleet.founded) colonyAt.push(s.time.cycle);
   }
   for (const [t, what, , kind] of timeline) if (kind === 'share' && !(what in shareAt)) shareAt[what] = t;
+  const jumpAt = [];
+  for (const [t, what, , kind] of timeline) if (kind === 'jump') jumpAt[what] = t;
   const techAt = {};
   const fillAt = {};
   for (const [t, what, , kind, fill] of timeline) {
@@ -281,7 +320,8 @@ function run(opts) {
     ftl1At: s.flags.ftl1 ? s.stats.ftl1At : null,
     colony100At: s.flags.selfSustaining ? s.stats.colony100At : null,
     colonyAt,  // seconds at which each colony was founded
-    shareAt,   // seconds at which the colonies first filled each share of the galaxy (SHARES)
+    shareAt,   // seconds at which the colonies first filled each share of the Milky Way (SHARES)
+    jumpAt,    // seconds at which each jump was made (jumpAt[1] is the first)
     techAt,    // seconds at which each technology was researched, by name
     fillAt,    // how full the frontier was when each drive after the hundredth colony was researched, by name
   };
@@ -293,7 +333,7 @@ if (require.main === module) {
     const i = args.indexOf('--' + name);
     return i >= 0 ? Number(args[i + 1]) : dflt;
   };
-  const o = { cps: opt('cps', 4), every: opt('every', 1), hours: opt('hours', 30), fleet: args.includes('--fleet') };
+  const o = { cps: opt('cps', 4), every: opt('every', 1), hours: opt('hours', 30), fleet: args.includes('--fleet'), jumps: opt('jumps', 0) };
   const EE = load();
   const E = EE.engine;
   const r = run(o);
@@ -304,7 +344,8 @@ if (require.main === module) {
     console.log('     time  event                                                     materials/s          energy/s        research/s (after it)');
     for (const [t, what, p, kind] of r.timeline) {
       const name = kind === 'colonies' ? F.short(what) + ' colonies'
-        : kind === 'share' ? F.percent(what) + ' of the Milky Way' : what;
+        : kind === 'share' ? F.percent(what) + ' of the Milky Way'
+          : kind === 'jump' ? 'Jump ' + what + ': ' + F.short(r.timeline.find((x) => x[3] === 'jump' && x[1] === what)[4]) + ' galaxies' : what;
       console.log(hms(t).padStart(9) + '  ' + name.padEnd(50) + F.num(p.materials).padStart(19) +
         F.num(p.energy).padStart(18) + F.num(p.research).padStart(18));
     }
@@ -331,6 +372,15 @@ if (require.main === module) {
     const m = E.mods(s);
     console.log('Infrastructure: ' + infra.join(', ') + '. Growth ×' + m.growth.toFixed(2) + ', range +' +
       F.percent(m.range) + ', output ×' + ['materials', 'energy', 'research'].map((id) => m.resource[id].toPrecision(3)).join(' / '));
+    if (r.jumpAt.length) {
+      const gaps = [];
+      for (let k = 1; k < r.jumpAt.length; k++) gaps.push(k + ': ' + hms(r.jumpAt[k]) + (k > 1 ? ' (+' + hms(r.jumpAt[k] - r.jumpAt[k - 1]) + ')' : ''));
+      console.log('Jumps: ' + gaps.join(', '));
+      const ark = EE.data.ark.filter((d) => E.arkLevel(s, d.id)).map((d) => d.name + ' ' + E.arkLevel(s, d.id));
+      console.log('Galaxies held ' + F.short(E.galaxiesHeld(s)) + ', Ark Cores earned ' + s.ark.earned + ' (' + s.ark.cores +
+        ' unspent). Ark: ' + (ark.join(', ') || 'none') + '. Branching ' + m.branching + ', seeds ' + F.short(m.seeds) +
+        ', supply ' + m.supply.toPrecision(3) + ', jump price ×' + m.jumpCost.toPrecision(3));
+    }
   }
 }
 
